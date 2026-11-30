@@ -70,12 +70,13 @@ jobs:
         run: |
           echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/my-upload-key.jks"
 
-      - name: Set CI versionCode and versionName
+      - name: Configure CI version and build settings
         run: |
           NEW_CODE=$((2 + ${{ github.run_number }}))
           NEW_NAME="2.0.${{ github.run_number }}"
           sed -i "s/versionCode = .*/versionCode = $NEW_CODE/" app/build.gradle.kts
           sed -i "s/versionName = .*/versionName = \"$NEW_NAME\"/" app/build.gradle.kts
+          sed -i '/foojay-resolver-convention/d' settings.gradle.kts
           echo "RELEASE_TAG=v$NEW_NAME" >> "$GITHUB_ENV"
           echo "APK_NAME=NestInstant-v$NEW_NAME.apk" >> "$GITHUB_ENV"
 
