@@ -60,11 +60,10 @@ open class NestOAuthManager(
     }
 
     open fun getConfigStatus(): SdmConfigStatus {
-        val secret = BuildConfig.NEST_OAUTH_CLIENT_SECRET.trim()
         return SdmConfigStatus(
             projectId = BuildConfig.NEST_SDM_PROJECT_ID.trim(),
             clientId = BuildConfig.NEST_OAUTH_CLIENT_ID.trim(),
-            hasClientSecret = secret.isNotBlank() && secret != "OPTIONAL_OAUTH_CLIENT_SECRET",
+            hasClientSecret = false,
         )
     }
 
@@ -275,11 +274,9 @@ open class NestOAuthManager(
         }
 
         val config = getConfigStatus()
-        val secret = BuildConfig.NEST_OAUTH_CLIENT_SECRET.trim()
-            .takeIf { it.isNotBlank() && it != "OPTIONAL_OAUTH_CLIENT_SECRET" }
         val tokenResponse = oAuthApi.exchangeAuthorizationCode(
             clientId = config.clientId,
-            clientSecret = secret,
+            clientSecret = null,
             code = code,
             codeVerifier = verifier,
             redirectUri = REDIRECT_URI,
@@ -310,11 +307,9 @@ open class NestOAuthManager(
             }
 
             val config = getConfigStatus()
-            val secret = BuildConfig.NEST_OAUTH_CLIENT_SECRET.trim()
-                .takeIf { it.isNotBlank() && it != "OPTIONAL_OAUTH_CLIENT_SECRET" }
             val refreshed = oAuthApi.refreshAccessToken(
                 clientId = config.clientId,
-                clientSecret = secret,
+                clientSecret = null,
                 refreshToken = current.refreshToken,
             )
 
