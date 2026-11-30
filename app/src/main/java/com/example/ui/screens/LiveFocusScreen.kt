@@ -1,0 +1,356 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.media3.exoplayer.ExoPlayer
+import com.example.R
+import com.example.data.model.NestCamera
+import com.example.data.model.StreamProtocol
+import com.example.data.model.StreamState
+import com.example.streaming.WebRtcEngine
+import com.example.ui.components.LiveVideoSurface
+import com.example.ui.viewmodel.NestInstantUiState
+
+@Composable
+fun LiveFocusScreen(
+    cameraId: String,
+    uiState: NestInstantUiState,
+    exoPlayer: ExoPlayer?,
+    webRtcEngine: WebRtcEngine,
+    isInPictureInPictureMode: Boolean,
+    onSwitchCamera: (NestCamera) -> Unit,
+    onToggleMute: () -> Unit,
+    onSetTwoWayMic: (Boolean) -> Unit,
+    onFirstWebRtcFrame: (String) -> Unit,
+    onEnterPip: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    var selectedCameraId by remember(cameraId) { mutableStateOf(cameraId) }
+    var hudVisible by remember { mutableStateOf(true) }
+
+    val activeCamera = uiState.cameras.firstOrNull { it.id == selectedCameraId }
+        ?: uiState.cameras.firstOrNull()
+
+    LaunchedEffect(activeCamera?.id) {
+        if (activeCamera != null) {
+            val current = uiState.streamState
+            if (current !is StreamState.Live || current.cameraId != activeCamera.id) {
+                onSwitchCamera(activeCamera)
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) onSetTwoWayMic(true)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                hudVisible = !hudVisible
+            },
+    ) {
+        if (activeCamera != null) {
+            LiveVideoSurface(
+                camera = activeCamera,
+                streamState = uiState.streamState,
+                webRtcEngine = webRtcEngine,
+                exoPlayer = exoPlayer,
+                onFirstWebRtcFrame = onFirstWebRtcFrame,
+                onRetryStream = { onSwitchCamera(activeCamera) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = hudVisible && !isInPictureInPictureMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Top gradient & navigation + camera switcher
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.78f),
+                                    Color.Transparent,
+                                )
+                            )
+                        )
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilledIconButton(
+                                onClick = onBack,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.Black.copy(alpha = 0.55f),
+                                    contentColor = Color.White,
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("focus_back_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = stringResource(R.string.cd_back),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = activeCamera?.displayName ?: "Live Feed",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = activeCamera?.roomName ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.72f),
+                                )
+                            }
+                        }
+
+                        val live = uiState.streamState as? StreamState.Live
+                        if (live != null && live.cameraId == activeCamera?.id) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(MaterialTheme.colorScheme.tertiary, CircleShape),
+                                    )
+                                    val ttff = live.firstFrameMs?.let { "${it}ms" } ?: "${live.signalingMs}ms"
+                                    val proto = if (live.protocol == StreamProtocol.WEB_RTC) "WEBRTC" else "RTSP"
+                                    Text(
+                                        text = "$proto · $ttff",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uiState.cameras.size > 1) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(uiState.cameras, key = { it.id }) { cam ->
+                                val selected = cam.id == activeCamera?.id
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedCameraId = cam.id
+                                        onSwitchCamera(cam)
+                                    },
+                                    label = { Text(cam.displayName) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = Color.Black.copy(alpha = 0.55f),
+                                        labelColor = Color.White,
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                    ),
+                                    modifier = Modifier.testTag("focus_switch_${cam.id}"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom HUD action dock
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.82f),
+                                )
+                            )
+                        )
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val live = uiState.streamState as? StreamState.Live
+                    val isThisLive = live != null && live.cameraId == activeCamera?.id
+
+                    FilledIconButton(
+                        onClick = onToggleMute,
+                        enabled = isThisLive,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Color.White.copy(alpha = 0.16f),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .size(54.dp)
+                            .testTag("focus_mute_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (live?.isAudioMuted != false) {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            },
+                            contentDescription = stringResource(R.string.cd_mute_audio),
+                        )
+                    }
+
+                    if (activeCamera?.supportsTwoWayAudio == true && live?.protocol == StreamProtocol.WEB_RTC) {
+                        val micActive = live.isTwoWayMicActive
+                        FilledIconButton(
+                            onClick = {
+                                if (micActive) {
+                                    onSetTwoWayMic(false)
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) onSetTwoWayMic(true)
+                                    else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = if (micActive) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.16f),
+                                contentColor = if (micActive) MaterialTheme.colorScheme.onSecondary else Color.White,
+                            ),
+                            modifier = Modifier
+                                .size(62.dp)
+                                .testTag("focus_talk_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (micActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                contentDescription = stringResource(R.string.cd_two_way_talk),
+                            )
+                        }
+                    }
+
+                    FilledIconButton(
+                        onClick = { activeCamera?.let(onSwitchCamera) },
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Color.White.copy(alpha = 0.16f),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .size(54.dp)
+                            .testTag("focus_reconnect_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.cd_reconnect),
+                        )
+                    }
+
+                    FilledIconButton(
+                        onClick = onEnterPip,
+                        enabled = isThisLive,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Color.White.copy(alpha = 0.16f),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .size(54.dp)
+                            .testTag("focus_pip_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = stringResource(R.string.cd_pip),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

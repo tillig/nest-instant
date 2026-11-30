@@ -1,0 +1,358 @@
+package com.example.data.auth
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.MutableContextWrapper
+import android.net.Uri
+import android.util.Base64
+import android.util.Log
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsCallback
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.browser.customtabs.CustomTabsServiceConnection
+import androidx.browser.customtabs.CustomTabsSession
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
+import com.example.data.local.TokenAndPrefsStore
+import com.example.data.model.AuthSession
+import com.example.data.model.SdmConfigStatus
+import com.example.data.model.VerifiedGoogleAccount
+import com.example.data.remote.GoogleOAuthApiService
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+sealed interface CredentialCheckResult {
+    data class Verified(val account: VerifiedGoogleAccount) : CredentialCheckResult
+    data object Cancelled : CredentialCheckResult
+    data class Unavailable(val reason: String) : CredentialCheckResult
+}
+
+open class NestOAuthManager(
+    private val store: TokenAndPrefsStore,
+    private val oAuthApi: GoogleOAuthApiService,
+) {
+    private val refreshMutex = Mutex()
+    private var customTabsClient: CustomTabsClient? = null
+    private var customTabsSession: CustomTabsSession? = null
+    private var serviceConnection: CustomTabsServiceConnection? = null
+
+    companion object {
+        private const val TAG = "NestOAuthManager"
+        const val REDIRECT_URI = "com.aistudio.nestinstant.xrtkqz:/oauth2redirect"
+        private const val SDM_SCOPE = "https://www.googleapis.com/auth/sdm.service"
+    }
+
+    open fun getConfigStatus(): SdmConfigStatus {
+        val secret = BuildConfig.NEST_OAUTH_CLIENT_SECRET.trim()
+        return SdmConfigStatus(
+            projectId = BuildConfig.NEST_SDM_PROJECT_ID.trim(),
+            clientId = BuildConfig.NEST_OAUTH_CLIENT_ID.trim(),
+            hasClientSecret = secret.isNotBlank() && secret != "OPTIONAL_OAUTH_CLIENT_SECRET",
+        )
+    }
+
+    fun warmupBrowser(context: Context) {
+        if (customTabsClient != null || serviceConnection != null) return
+        val packageName = CustomTabsClient.getPackageName(context, null) ?: return
+        val connection = object : CustomTabsServiceConnection() {
+            override fun onCustomTabsServiceConnected(name: ComponentName, client: CustomTabsClient) {
+                customTabsClient = client
+                runCatching {
+                    client.warmup(0L)
+                    customTabsSession = client.newSession(CustomTabsCallback())
+                    val config = getConfigStatus()
+                    if (config.isReadyForOAuth) {
+                        val hintUri = Uri.parse("https://nestservices.google.com/partnerconnections/${config.projectId}/auth")
+                        customTabsSession?.mayLaunchUrl(hintUri, null, null)
+                    }
+                }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                customTabsClient = null
+                customTabsSession = null
+            }
+        }
+        serviceConnection = connection
+        runCatching {
+            CustomTabsClient.bindCustomTabsService(context.applicationContext, packageName, connection)
+        }.onFailure {
+            serviceConnection = null
+        }
+    }
+
+    fun unbindBrowser(context: Context) {
+        serviceConnection?.let { conn ->
+            runCatching { context.applicationContext.unbindService(conn) }
+        }
+        serviceConnection = null
+        customTabsClient = null
+        customTabsSession = null
+    }
+
+    /**
+     * Step 1 (Silent or Interactive): Uses Jetpack Credential Manager + GoogleId to identify
+     * the user's Google account against the environment OAuth Client ID before launching
+     * the Nest Partner Connections consent sheet with `login_hint`.
+     */
+    suspend fun identifyGoogleAccount(
+        activityContext: Context,
+        silentOnly: Boolean,
+    ): CredentialCheckResult {
+        val config = getConfigStatus()
+        if (!config.isClientIdConfigured) {
+            return CredentialCheckResult.Unavailable("NEST_OAUTH_CLIENT_ID is not configured.")
+        }
+
+        val credentialManager = CredentialManager.create(activityContext)
+        val nonce = generateRandomState()
+
+        val request = if (silentOnly) {
+            val googleIdOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(true)
+                .setServerClientId(config.clientId)
+                .setAutoSelectEnabled(true)
+                .setNonce(nonce)
+                .build()
+            GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build()
+        } else {
+            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = config.clientId)
+                .setNonce(nonce)
+                .build()
+            GetCredentialRequest.Builder()
+                .addCredentialOption(signInOption)
+                .build()
+        }
+
+        return try {
+            val mutableContext = MutableContextWrapper(activityContext)
+            val result = credentialManager.getCredential(
+                context = mutableContext,
+                request = request,
+            )
+            val credential = result.credential
+            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val googleIdCred = GoogleIdTokenCredential.createFrom(credential.data)
+                val verified = VerifiedGoogleAccount(
+                    email = googleIdCred.id,
+                    displayName = googleIdCred.displayName,
+                    idToken = googleIdCred.idToken,
+                )
+                store.saveVerifiedAccount(email = verified.email, displayName = verified.displayName)
+                CredentialCheckResult.Verified(verified)
+            } else {
+                CredentialCheckResult.Unavailable("Unexpected credential type returned.")
+            }
+        } catch (e: GoogleIdTokenParsingException) {
+            Log.w(TAG, "Invalid Google ID token response", e)
+            CredentialCheckResult.Unavailable(e.localizedMessage ?: "Invalid Google ID token response.")
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Credential Manager sign-in cancelled or dismissed: ${e.message}", e)
+            CredentialCheckResult.Cancelled
+        } catch (e: NoCredentialException) {
+            Log.i(TAG, "No saved Google credentials found for silent/interactive check: ${e.message}")
+            CredentialCheckResult.Unavailable(e.localizedMessage ?: "No Google account available in Credential Manager.")
+        } catch (e: GetCredentialException) {
+            Log.w(TAG, "Credential Manager unavailable, falling back to Custom Tabs OAuth: ${e.message}", e)
+            CredentialCheckResult.Unavailable(e.localizedMessage ?: "Credential Manager unavailable.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Unexpected error during Credential Manager lookup", e)
+            CredentialCheckResult.Unavailable(e.localizedMessage ?: "Credential lookup failed.")
+        }
+    }
+
+    /**
+     * Step 2: Launches Nest Partner Connections OAuth2 Authorization Code + PKCE flow in
+     * Chrome Custom Tabs, pre-filling `login_hint` when identified via Credential Manager.
+     */
+    suspend fun launchNestPartnerAuth(
+        context: Context,
+        loginHint: String? = null,
+    ): Result<Unit> = runCatching {
+        val config = getConfigStatus()
+        require(config.isReadyForOAuth) {
+            "Configure NEST_SDM_PROJECT_ID and NEST_OAUTH_CLIENT_ID in AI Studio Secrets first."
+        }
+
+        val verifier = generateCodeVerifier()
+        val challenge = generateCodeChallenge(verifier)
+        val state = generateRandomState()
+        store.savePendingPkce(verifier = verifier, state = state)
+
+        val resolvedHint = loginHint ?: store.getVerifiedAccountEmail()
+        val authUri = buildPartnerConnectionUri(
+            projectId = config.projectId,
+            clientId = config.clientId,
+            codeChallenge = challenge,
+            state = state,
+            loginHint = resolvedHint,
+        )
+
+        val customTabsIntent = CustomTabsIntent.Builder(customTabsSession)
+            .setDefaultColorSchemeParams(
+                CustomTabColorSchemeParams.Builder()
+                    .setToolbarColor(0xFF0B0E14.toInt())
+                    .build()
+            )
+            .setShowTitle(true)
+            .setUrlBarHidingEnabled(true)
+            .build()
+
+        try {
+            customTabsIntent.launchUrl(context, authUri)
+        } catch (_: Exception) {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, authUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallbackIntent)
+        }
+    }
+
+    internal fun buildPartnerConnectionUri(
+        projectId: String,
+        clientId: String,
+        codeChallenge: String,
+        state: String,
+        loginHint: String? = null,
+    ): Uri {
+        return Uri.Builder()
+            .scheme("https")
+            .authority("nestservices.google.com")
+            .path("partnerconnections/$projectId/auth")
+            .appendQueryParameter("redirect_uri", REDIRECT_URI)
+            .appendQueryParameter("access_type", "offline")
+            .appendQueryParameter("prompt", "consent")
+            .appendQueryParameter("client_id", clientId)
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("scope", SDM_SCOPE)
+            .appendQueryParameter("code_challenge", codeChallenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .appendQueryParameter("state", state)
+            .apply {
+                if (!loginHint.isNullOrBlank()) {
+                    appendQueryParameter("login_hint", loginHint)
+                }
+            }
+            .build()
+    }
+
+    suspend fun handleOAuthCallback(uri: Uri): Result<AuthSession> = runCatching {
+        val error = uri.getQueryParameter("error")
+        if (!error.isNullOrBlank()) {
+            val desc = uri.getQueryParameter("error_description") ?: error
+            throw IllegalStateException("Google Nest authorization declined: $desc")
+        }
+
+        val code = uri.getQueryParameter("code")
+            ?: throw IllegalStateException("Authorization code missing from redirect.")
+        val returnedState = uri.getQueryParameter("state")
+            ?: throw IllegalStateException("OAuth state missing from redirect.")
+
+        val pending = store.consumePendingPkce()
+            ?: throw IllegalStateException("No active authorization request found. Please retry.")
+        val (verifier, expectedState) = pending
+        require(returnedState == expectedState) {
+            "OAuth state mismatch. Please retry sign-in."
+        }
+
+        val config = getConfigStatus()
+        val secret = BuildConfig.NEST_OAUTH_CLIENT_SECRET.trim()
+            .takeIf { it.isNotBlank() && it != "OPTIONAL_OAUTH_CLIENT_SECRET" }
+        val tokenResponse = oAuthApi.exchangeAuthorizationCode(
+            clientId = config.clientId,
+            clientSecret = secret,
+            code = code,
+            codeVerifier = verifier,
+            redirectUri = REDIRECT_URI,
+        )
+
+        val verifiedEmail = store.getVerifiedAccountEmail()
+        val session = AuthSession(
+            accessToken = tokenResponse.accessToken,
+            refreshToken = tokenResponse.refreshToken.orEmpty(),
+            expiresAtEpochMs = System.currentTimeMillis() + (tokenResponse.expiresInSeconds * 1000L),
+            accountEmail = verifiedEmail,
+        )
+        store.saveAuthSession(session)
+        session
+    }
+
+    open suspend fun getValidAccessToken(): Result<String> = refreshMutex.withLock {
+        runCatching {
+            val current = store.getAuthSession()
+                ?: throw IllegalStateException("Not signed in to Google Nest.")
+
+            if (current.isAccessTokenFresh()) {
+                return@runCatching current.accessToken
+            }
+
+            if (current.refreshToken.isBlank()) {
+                throw IllegalStateException("Session expired and no refresh token available. Please reconnect.")
+            }
+
+            val config = getConfigStatus()
+            val secret = BuildConfig.NEST_OAUTH_CLIENT_SECRET.trim()
+                .takeIf { it.isNotBlank() && it != "OPTIONAL_OAUTH_CLIENT_SECRET" }
+            val refreshed = oAuthApi.refreshAccessToken(
+                clientId = config.clientId,
+                clientSecret = secret,
+                refreshToken = current.refreshToken,
+            )
+
+            val updated = AuthSession(
+                accessToken = refreshed.accessToken,
+                refreshToken = refreshed.refreshToken?.takeIf { it.isNotBlank() } ?: current.refreshToken,
+                expiresAtEpochMs = System.currentTimeMillis() + (refreshed.expiresInSeconds * 1000L),
+                accountEmail = current.accountEmail,
+            )
+            store.saveAuthSession(updated)
+            updated.accessToken
+        }
+    }
+
+    suspend fun clearCredentialState(context: Context) {
+        withContext(NonCancellable) {
+            runCatching {
+                CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+            }.onFailure { e ->
+                Log.w(TAG, "Failed to clear Credential Manager state: ${e.message}")
+            }
+        }
+    }
+
+    private fun generateCodeVerifier(): String {
+        val bytes = ByteArray(48)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    private fun generateCodeChallenge(verifier: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    private fun generateRandomState(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+}

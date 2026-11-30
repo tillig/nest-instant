@@ -1,0 +1,42 @@
+package com.example
+
+import android.app.Application
+import com.example.data.auth.NestOAuthManager
+import com.example.data.local.NestInstantDatabase
+import com.example.data.local.TokenAndPrefsStore
+import com.example.data.remote.NetworkModule
+import com.example.data.repository.NestCameraRepository
+import com.example.streaming.RtspPlayerManager
+import com.example.streaming.WebRtcEngine
+
+class NestInstantApp : Application() {
+
+    lateinit var prefsStore: TokenAndPrefsStore
+        private set
+    lateinit var oAuthManager: NestOAuthManager
+        private set
+    lateinit var cameraRepository: NestCameraRepository
+        private set
+    lateinit var webRtcEngine: WebRtcEngine
+        private set
+    lateinit var rtspPlayerManager: RtspPlayerManager
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        prefsStore = TokenAndPrefsStore(this)
+        oAuthManager = NestOAuthManager(prefsStore, NetworkModule.oAuthApi)
+        val db = NestInstantDatabase.getInstance(this)
+        cameraRepository = NestCameraRepository(
+            sdmApi = NetworkModule.sdmApi,
+            oAuthManager = oAuthManager,
+            cameraDao = db.cachedCameraDao(),
+            prefsStore = prefsStore,
+        )
+        webRtcEngine = WebRtcEngine(this).apply {
+            // Pre-warm PeerConnectionFactory & EGL context immediately on app launch
+            prewarm()
+        }
+        rtspPlayerManager = RtspPlayerManager(this)
+    }
+}

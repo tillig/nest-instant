@@ -1,0 +1,754 @@
+package com.example
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.auth.NestOAuthManager
+import com.example.data.local.CachedCameraEntity
+import com.example.data.local.NestInstantDatabase
+import com.example.data.local.TokenAndPrefsStore
+import com.example.data.model.AuthSession
+import com.example.data.model.CameraDeviceType
+import com.example.data.model.NestCamera
+import com.example.data.model.SdmConfigStatus
+import com.example.data.model.StreamProtocol
+import com.example.data.model.StreamState
+import com.example.data.remote.ExecuteCommandRequest
+import com.example.data.remote.ExecuteCommandResponse
+import com.example.data.remote.NetworkModule
+import com.example.data.remote.SdmApiService
+import com.example.data.remote.SdmDeviceDto
+import com.example.data.remote.SdmDevicesResponse
+import com.example.data.remote.SdmParentRelationDto
+import com.example.data.repository.NestCameraRepository
+import com.example.streaming.RtspPlayerManager
+import com.example.streaming.WebRtcEngine
+import com.example.ui.components.CameraGrid
+import com.example.ui.components.Media3LivePlayerView
+import com.example.ui.theme.NestInstantTheme
+import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import retrofit2.HttpException
+import retrofit2.Response
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @get:org.junit.Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `app name matches NestInstant`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appName = context.getString(R.string.app_name)
+        assertEquals("NestInstant", appName)
+    }
+
+    @Test
+    fun `camera selects preferred streaming protocol`() {
+        val cam = NestCamera(
+            id = "cam-1",
+            resourceName = "enterprises/p/devices/cam-1",
+            displayName = "Front Door",
+            roomName = "Porch",
+            type = CameraDeviceType.DOORBELL,
+            supportedProtocols = listOf(StreamProtocol.RTSP, StreamProtocol.WEB_RTC),
+            supportsTwoWayAudio = true,
+        )
+        assertEquals(StreamProtocol.WEB_RTC, cam.preferredProtocol(preferWebRtc = true))
+        assertEquals(StreamProtocol.RTSP, cam.preferredProtocol(preferWebRtc = false))
+    }
+
+    @Test
+    fun `sdm config status rejects placeholder values`() {
+        val placeholder = SdmConfigStatus(
+            projectId = "YOUR_DEVICE_ACCESS_PROJECT_ID",
+            clientId = "YOUR_GOOGLE_OAUTH_CLIENT_ID",
+            hasClientSecret = false,
+        )
+        assertFalse(placeholder.isReadyForOAuth)
+
+        val configured = SdmConfigStatus(
+            projectId = "project-123",
+            clientId = "client-abc.apps.googleusercontent.com",
+            hasClientSecret = false,
+        )
+        assertTrue(configured.isReadyForOAuth)
+    }
+
+    @Test
+    fun `auth session enforces sixty second refresh buffer`() {
+        val now = 1_000_000L
+        val fresh = AuthSession("tok", "ref", now + 120_000L, "user@example.com")
+        val expiringSoon = AuthSession("tok", "ref", now + 30_000L, "user@example.com")
+
+        assertTrue(fresh.isAccessTokenFresh(now))
+        assertFalse(expiringSoon.isAccessTokenFresh(now))
+    }
+
+    @Test
+    fun `cached camera entity round-trips domain model`() {
+        val original = NestCamera(
+            id = "doorbell-9",
+            resourceName = "enterprises/p/devices/doorbell-9",
+            displayName = "Front Porch",
+            roomName = "Entry",
+            type = CameraDeviceType.DOORBELL,
+            supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+            supportsTwoWayAudio = true,
+            isPinnedDoorbell = true,
+            lastLatencyMs = 340L,
+            batteryPercent = 82,
+            isBatteryCharging = true,
+            isOffline = true,
+        )
+        val entity = CachedCameraEntity.fromDomain(original, nowMs = 1234L)
+        val restored = entity.toDomain(pinnedCameraId = "doorbell-9")
+
+        assertEquals(original, restored)
+    }
+
+    @Test
+    fun `partner connection uri includes pkce parameters and optional login hint`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = NestOAuthManager(TokenAndPrefsStore(context), NetworkModule.oAuthApi)
+
+        val uriWithHint = manager.buildPartnerConnectionUri(
+            projectId = "proj-999",
+            clientId = "env-client-id",
+            codeChallenge = "challenge-xyz",
+            state = "state-123",
+            loginHint = "resident@example.com",
+        )
+
+        assertEquals("https", uriWithHint.scheme)
+        assertEquals("nestservices.google.com", uriWithHint.host)
+        assertEquals("/partnerconnections/proj-999/auth", uriWithHint.path)
+        assertEquals("env-client-id", uriWithHint.getQueryParameter("client_id"))
+        assertEquals("challenge-xyz", uriWithHint.getQueryParameter("code_challenge"))
+        assertEquals("S256", uriWithHint.getQueryParameter("code_challenge_method"))
+        assertEquals("state-123", uriWithHint.getQueryParameter("state"))
+        assertEquals("https://www.googleapis.com/auth/sdm.service", uriWithHint.getQueryParameter("scope"))
+        assertEquals("com.aistudio.nestinstant.xrtkqz:/oauth2redirect", uriWithHint.getQueryParameter("redirect_uri"))
+        assertEquals("resident@example.com", uriWithHint.getQueryParameter("login_hint"))
+
+        val uriWithoutHint = manager.buildPartnerConnectionUri(
+            projectId = "proj-999",
+            clientId = "env-client-id",
+            codeChallenge = "challenge-xyz",
+            state = "state-123",
+            loginHint = null,
+        )
+        assertNull(uriWithoutHint.getQueryParameter("login_hint"))
+    }
+
+    @Test
+    fun `parseCameraDto filters thermostats and parses doorbell camera and display traits`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefsStore = TokenAndPrefsStore(context)
+            val oauthManager = NestOAuthManager(prefsStore, NetworkModule.oAuthApi)
+            val repo = NestCameraRepository(
+                sdmApi = FakeSdmApiService(),
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val doorbellDto = SdmDeviceDto(
+                name = "enterprises/proj/devices/door-1",
+                type = "sdm.devices.types.DOORBELL",
+                traits = mapOf(
+                    "sdm.devices.traits.Info" to mapOf("customName" to "Front Door"),
+                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("WEB_RTC")),
+                    "sdm.devices.traits.CameraAudio" to emptyMap(),
+                ),
+                parentRelations = listOf(SdmParentRelationDto(displayName = "Porch")),
+            )
+            val displayCamDto = SdmDeviceDto(
+                name = "enterprises/proj/devices/hub-1",
+                type = "sdm.devices.types.DISPLAY",
+                traits = mapOf(
+                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                ),
+                parentRelations = listOf(SdmParentRelationDto(displayName = "Kitchen")),
+            )
+            val thermostatDto = SdmDeviceDto(
+                name = "enterprises/proj/devices/therm-1",
+                type = "sdm.devices.types.THERMOSTAT",
+                traits = mapOf("sdm.devices.traits.ThermostatTemperatureSetpoint" to emptyMap()),
+            )
+
+            val parsedDoorbell = repo.parseCameraDto(doorbellDto, pinnedCameraId = "door-1")
+            assertEquals("door-1", parsedDoorbell?.id)
+            assertEquals(CameraDeviceType.DOORBELL, parsedDoorbell?.type)
+            assertEquals("Front Door", parsedDoorbell?.displayName)
+            assertTrue(parsedDoorbell?.isPinnedDoorbell == true)
+            assertEquals(listOf(StreamProtocol.WEB_RTC), parsedDoorbell?.supportedProtocols)
+
+            val parsedDisplay = repo.parseCameraDto(displayCamDto)
+            assertEquals("hub-1", parsedDisplay?.id)
+            assertEquals(CameraDeviceType.CAMERA, parsedDisplay?.type)
+            assertEquals("Kitchen Camera", parsedDisplay?.displayName)
+            assertEquals(listOf(StreamProtocol.RTSP), parsedDisplay?.supportedProtocols)
+
+            assertNull(repo.parseCameraDto(thermostatDto))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `fetchNestCameraDevices maps HTTP 401 to friendly reconnect error`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefsStore = TokenAndPrefsStore(context)
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
+                    projectId = "test-project-id",
+                    clientId = "test-client-id",
+                    hasClientSecret = false,
+                )
+            }
+            val unauthorizedApi = object : SdmApiService {
+                override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse {
+                    assertEquals("Bearer oauth-token-123", bearerToken)
+                    assertEquals("test-project-id", projectId)
+                    throw HttpException(
+                        Response.error<SdmDevicesResponse>(
+                            401,
+                            "Unauthorized".toResponseBody("text/plain".toMediaType()),
+                        )
+                    )
+                }
+
+                override suspend fun executeCommand(
+                    bearerToken: String,
+                    projectId: String,
+                    deviceId: String,
+                    body: ExecuteCommandRequest,
+                ): ExecuteCommandResponse = ExecuteCommandResponse()
+            }
+
+            val repo = NestCameraRepository(
+                sdmApi = unauthorizedApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val result = repo.fetchNestCameraDevices(accessToken = "oauth-token-123")
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull()?.message?.contains("expired or revoked") == true)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `cameraGrid renders all fetched devices in Material 3 cards`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val devices = listOf(
+            NestCamera(
+                id = "door-1",
+                resourceName = "enterprises/p/devices/door-1",
+                displayName = "Front Doorbell",
+                roomName = "Porch",
+                type = CameraDeviceType.DOORBELL,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+                isPinnedDoorbell = true,
+            ),
+            NestCamera(
+                id = "cam-2",
+                resourceName = "enterprises/p/devices/cam-2",
+                displayName = "Backyard Floodlight",
+                roomName = "Patio",
+                type = CameraDeviceType.CAMERA,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+            ),
+        )
+
+        composeRule.setContent {
+            NestInstantTheme {
+                CameraGrid(
+                    cameras = devices,
+                    streamState = StreamState.Idle,
+                    exoPlayer = null,
+                    webRtcEngine = WebRtcEngine(context),
+                    deviceSyncError = null,
+                    onStartStream = {},
+                    onStopStream = {},
+                    onToggleMute = {},
+                    onToggleTwoWayMic = {},
+                    onFirstWebRtcFrame = {},
+                    onPinCamera = {},
+                    onEnterPip = {},
+                    onExpandFocus = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("camera_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("camera_card_door-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("camera_card_cam-2").assertIsDisplayed()
+        composeRule.onNodeWithText("Front Doorbell").assertIsDisplayed()
+        composeRule.onNodeWithText("Backyard Floodlight").assertIsDisplayed()
+    }
+
+    @Test
+    fun `requestRtspStreamUrl fetches playable stream URL from SDM for deviceId`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefsStore = TokenAndPrefsStore(context)
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
+                    projectId = "test-project-id",
+                    clientId = "test-client-id",
+                    hasClientSecret = false,
+                )
+
+                override suspend fun getValidAccessToken(): Result<String> =
+                    Result.success("valid-oauth-token")
+            }
+
+            var capturedDeviceId: String? = null
+            var capturedCommand: String? = null
+            val sdmApi = object : SdmApiService {
+                override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse =
+                    SdmDevicesResponse()
+
+                override suspend fun executeCommand(
+                    bearerToken: String,
+                    projectId: String,
+                    deviceId: String,
+                    body: ExecuteCommandRequest,
+                ): ExecuteCommandResponse {
+                    assertEquals("Bearer valid-oauth-token", bearerToken)
+                    assertEquals("test-project-id", projectId)
+                    capturedDeviceId = deviceId
+                    capturedCommand = body.command
+                    return ExecuteCommandResponse(
+                        results = mapOf(
+                            "streamUrls" to mapOf("rtspUrl" to "rtsps://stream.nest.example/live/abc?auth=1"),
+                            "streamExtensionToken" to "ext-token-99",
+                            "expiresAt" to "2026-11-29T18:00:00.000Z",
+                        )
+                    )
+                }
+            }
+
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val result = repo.requestRtspStreamUrl(deviceId = "front-doorbell-42")
+            assertTrue(result.isSuccess)
+            val negotiated = result.getOrThrow()
+            assertEquals("front-doorbell-42", capturedDeviceId)
+            assertEquals("sdm.devices.commands.CameraLiveStream.GenerateRtspStream", capturedCommand)
+            assertEquals(StreamProtocol.RTSP, negotiated.protocol)
+            assertEquals("rtsps://stream.nest.example/live/abc?auth=1", negotiated.rtspUrl)
+            assertEquals("ext-token-99", negotiated.streamExtensionToken)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `requestWebRtcStream sends offerSdp and parses answerSdp for deviceId`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefsStore = TokenAndPrefsStore(context)
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
+                    projectId = "test-project-id",
+                    clientId = "test-client-id",
+                    hasClientSecret = false,
+                )
+
+                override suspend fun getValidAccessToken(): Result<String> =
+                    Result.success("valid-oauth-token")
+            }
+
+            var capturedOffer: Any? = null
+            var capturedCommand: String? = null
+            val sdmApi = object : SdmApiService {
+                override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse =
+                    SdmDevicesResponse()
+
+                override suspend fun executeCommand(
+                    bearerToken: String,
+                    projectId: String,
+                    deviceId: String,
+                    body: ExecuteCommandRequest,
+                ): ExecuteCommandResponse {
+                    assertEquals("cam-webrtc-7", deviceId)
+                    capturedCommand = body.command
+                    capturedOffer = body.params["offerSdp"]
+                    return ExecuteCommandResponse(
+                        results = mapOf(
+                            "answerSdp" to "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n",
+                            "mediaSessionId" to "media-session-77",
+                            "expiresAt" to "2026-11-29T18:05:00.000Z",
+                        )
+                    )
+                }
+            }
+
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val result = repo.requestLiveStreamForDevice(
+                deviceId = "cam-webrtc-7",
+                offerSdp = "v=0\r\nlocal-offer",
+                preferWebRtc = true,
+            )
+            assertTrue(result.isSuccess)
+            val negotiated = result.getOrThrow()
+            assertEquals("sdm.devices.commands.CameraLiveStream.GenerateWebRtcStream", capturedCommand)
+            assertEquals("v=0\r\nlocal-offer", capturedOffer)
+            assertEquals(StreamProtocol.WEB_RTC, negotiated.protocol)
+            assertEquals("media-session-77", negotiated.mediaSessionId)
+            assertTrue(negotiated.answerSdp?.startsWith("v=0") == true)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `rtspPlayerManager integrates stream URL into Media3LivePlayerView`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = RtspPlayerManager(context)
+        val player = manager.playStreamUrl(
+            streamUrl = "rtsps://stream.nest.example/live/demo",
+            bufferMs = 150,
+            muteAudioOnStart = true,
+        )
+        try {
+            assertEquals(0f, player.volume)
+            assertTrue(player.playWhenReady)
+
+            composeRule.setContent {
+                NestInstantTheme {
+                    Media3LivePlayerView(exoPlayer = player)
+                }
+            }
+
+            composeRule.onNodeWithTag("rtsp_surface").assertIsDisplayed()
+        } finally {
+            manager.release()
+        }
+    }
+
+    @Test
+    fun `cameraGrid triggers onRefresh when pulled down`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val devices = listOf(
+            NestCamera(
+                id = "door-1",
+                resourceName = "enterprises/p/devices/door-1",
+                displayName = "Front Doorbell",
+                roomName = "Porch",
+                type = CameraDeviceType.DOORBELL,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+                isPinnedDoorbell = true,
+            ),
+        )
+        var refreshCount = 0
+
+        composeRule.setContent {
+            NestInstantTheme {
+                CameraGrid(
+                    cameras = devices,
+                    streamState = StreamState.Idle,
+                    exoPlayer = null,
+                    webRtcEngine = WebRtcEngine(context),
+                    deviceSyncError = null,
+                    isRefreshing = false,
+                    onRefresh = { refreshCount++ },
+                    onStartStream = {},
+                    onStopStream = {},
+                    onToggleMute = {},
+                    onToggleTwoWayMic = {},
+                    onFirstWebRtcFrame = {},
+                    onPinCamera = {},
+                    onEnterPip = {},
+                    onExpandFocus = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("camera_grid_pull_to_refresh").assertIsDisplayed()
+        composeRule.onNodeWithTag("camera_grid").performTouchInput {
+            swipeDown(startY = 100f, endY = 900f)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, refreshCount)
+    }
+
+    @Test
+    fun `parseCameraDto parses optional battery percentage and charging state from SDM traits`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefsStore = TokenAndPrefsStore(context)
+            val oauthManager = NestOAuthManager(prefsStore, NetworkModule.oAuthApi)
+            val repo = NestCameraRepository(
+                sdmApi = FakeSdmApiService(),
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val batteryDoorbellDto = SdmDeviceDto(
+                name = "enterprises/proj/devices/door-bat",
+                type = "sdm.devices.types.DOORBELL",
+                traits = mapOf(
+                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("WEB_RTC")),
+                    "sdm.devices.traits.Battery" to mapOf(
+                        "percentRemaining" to 76,
+                        "isCharging" to true,
+                    ),
+                ),
+            )
+            val wiredCameraDto = SdmDeviceDto(
+                name = "enterprises/proj/devices/cam-wired",
+                type = "sdm.devices.types.CAMERA",
+                traits = mapOf(
+                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("WEB_RTC")),
+                ),
+            )
+
+            val parsedBattery = repo.parseCameraDto(batteryDoorbellDto)
+            assertEquals(76, parsedBattery?.batteryPercent)
+            assertTrue(parsedBattery?.isBatteryCharging == true)
+
+            val parsedWired = repo.parseCameraDto(wiredCameraDto)
+            assertNull(parsedWired?.batteryPercent)
+            assertFalse(parsedWired?.isBatteryCharging == true)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `cameraGrid renders battery badge and percentage for cameras reporting battery telemetry`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val devices = listOf(
+            NestCamera(
+                id = "door-1",
+                resourceName = "enterprises/p/devices/door-1",
+                displayName = "Front Doorbell",
+                roomName = "Porch",
+                type = CameraDeviceType.DOORBELL,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+                isPinnedDoorbell = true,
+                batteryPercent = 82,
+                isBatteryCharging = false,
+            ),
+            NestCamera(
+                id = "cam-2",
+                resourceName = "enterprises/p/devices/cam-2",
+                displayName = "Garden Cam",
+                roomName = "Yard",
+                type = CameraDeviceType.CAMERA,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+                batteryPercent = 12,
+                isBatteryCharging = false,
+            ),
+            NestCamera(
+                id = "cam-wired",
+                resourceName = "enterprises/p/devices/cam-wired",
+                displayName = "Garage Cam",
+                roomName = "Garage",
+                type = CameraDeviceType.CAMERA,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+                batteryPercent = null,
+            ),
+        )
+
+        composeRule.setContent {
+            NestInstantTheme {
+                CameraGrid(
+                    cameras = devices,
+                    streamState = StreamState.Idle,
+                    exoPlayer = null,
+                    webRtcEngine = WebRtcEngine(context),
+                    deviceSyncError = null,
+                    onStartStream = {},
+                    onStopStream = {},
+                    onToggleMute = {},
+                    onToggleTwoWayMic = {},
+                    onFirstWebRtcFrame = {},
+                    onPinCamera = {},
+                    onEnterPip = {},
+                    onExpandFocus = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("battery_badge_door-1", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("82%").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-2"))
+        composeRule.onNodeWithTag("battery_badge_cam-2", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("12%").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-wired"))
+        composeRule.onNodeWithTag("battery_badge_cam-wired", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `parseCameraDto parses Connectivity OFFLINE and ONLINE traits`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefsStore = TokenAndPrefsStore(context)
+            val oauthManager = NestOAuthManager(prefsStore, NetworkModule.oAuthApi)
+            val repo = NestCameraRepository(
+                sdmApi = FakeSdmApiService(),
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val offlineDto = SdmDeviceDto(
+                name = "enterprises/proj/devices/cam-offline",
+                type = "sdm.devices.types.CAMERA",
+                traits = mapOf(
+                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("WEB_RTC")),
+                    "sdm.devices.traits.Connectivity" to mapOf("status" to "OFFLINE"),
+                ),
+            )
+            val onlineDto = SdmDeviceDto(
+                name = "enterprises/proj/devices/cam-online",
+                type = "sdm.devices.types.CAMERA",
+                traits = mapOf(
+                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("WEB_RTC")),
+                    "sdm.devices.traits.Connectivity" to mapOf("status" to "ONLINE"),
+                ),
+            )
+
+            assertTrue(repo.parseCameraDto(offlineDto)?.isOffline == true)
+            assertFalse(repo.parseCameraDto(onlineDto)?.isOffline == true)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `cameraGrid renders offline overlay and status chip only when camera is offline`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val devices = listOf(
+            NestCamera(
+                id = "door-offline",
+                resourceName = "enterprises/p/devices/door-offline",
+                displayName = "Side Gate",
+                roomName = "Side Yard",
+                type = CameraDeviceType.DOORBELL,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+                isPinnedDoorbell = true,
+                isOffline = true,
+            ),
+            NestCamera(
+                id = "cam-online",
+                resourceName = "enterprises/p/devices/cam-online",
+                displayName = "Driveway Cam",
+                roomName = "Driveway",
+                type = CameraDeviceType.CAMERA,
+                supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                supportsTwoWayAudio = true,
+                isOffline = false,
+            ),
+        )
+
+        composeRule.setContent {
+            NestInstantTheme {
+                CameraGrid(
+                    cameras = devices,
+                    streamState = StreamState.Idle,
+                    exoPlayer = null,
+                    webRtcEngine = WebRtcEngine(context),
+                    deviceSyncError = null,
+                    onStartStream = {},
+                    onStopStream = {},
+                    onToggleMute = {},
+                    onToggleTwoWayMic = {},
+                    onFirstWebRtcFrame = {},
+                    onPinCamera = {},
+                    onEnterPip = {},
+                    onExpandFocus = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("offline_badge_door-offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("offline_overlay_door-offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("OFFLINE").assertIsDisplayed()
+        composeRule.onNodeWithText("Offline").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-online"))
+        composeRule.onNodeWithTag("offline_badge_cam-online", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("offline_overlay_cam-online", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    private class FakeSdmApiService : SdmApiService {
+        override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse =
+            SdmDevicesResponse()
+
+        override suspend fun executeCommand(
+            bearerToken: String,
+            projectId: String,
+            deviceId: String,
+            body: ExecuteCommandRequest,
+        ): ExecuteCommandResponse = ExecuteCommandResponse()
+    }
+}
