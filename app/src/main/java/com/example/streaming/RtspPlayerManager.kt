@@ -9,24 +9,31 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import java.util.concurrent.ConcurrentHashMap
 
-class RtspPlayerManager(private val appContext: Context) {
+open class RtspPlayerManager(private val appContext: Context) {
 
-    private var player: ExoPlayer? = null
-    private var currentListener: Player.Listener? = null
+    private class RtspSession(
+        val player: ExoPlayer,
+        val listener: Player.Listener,
+    )
+
+    private val sessions = ConcurrentHashMap<String, RtspSession>()
 
     /**
-     * Starts low-latency real-time Media3 [ExoPlayer] playback for a Nest SDM stream URL (`rtsps://...`).
+     * Starts low-latency real-time Media3 [ExoPlayer] playback for a Nest SDM stream URL (`rtsps://...`)
+     * keyed by [cameraId] so multiple RTSP cameras can play concurrently.
      */
     @OptIn(UnstableApi::class)
-    fun playStreamUrl(
+    open fun playStreamUrl(
+        cameraId: String = DEFAULT_CAMERA_KEY,
         streamUrl: String,
         bufferMs: Int = 150,
         muteAudioOnStart: Boolean = true,
         onFirstFrameRendered: () -> Unit = {},
         onStreamError: (String) -> Unit = {},
     ): ExoPlayer {
-        release()
+        releaseCamera(cameraId)
 
         val clampedMin = bufferMs.coerceIn(100, 1000)
         val loadControl = DefaultLoadControl.Builder()
@@ -58,49 +65,33 @@ class RtspPlayerManager(private val appContext: Context) {
             }
         }
 
-        currentListener = listener
         exoPlayer.addListener(listener)
         exoPlayer.volume = if (muteAudioOnStart) 0f else 1f
         exoPlayer.playWhenReady = true
         exoPlayer.setMediaSource(rtspMediaSource)
         exoPlayer.prepare()
-        player = exoPlayer
+        sessions[cameraId] = RtspSession(exoPlayer, listener)
         return exoPlayer
     }
 
-    fun startStream(
-        rtspUrl: String,
-        bufferMs: Int,
-        muteAudioOnStart: Boolean,
-        onFirstFrameRendered: () -> Unit,
-        onStreamError: (String) -> Unit,
-    ): ExoPlayer = playStreamUrl(
-        streamUrl = rtspUrl,
-        bufferMs = bufferMs,
-        muteAudioOnStart = muteAudioOnStart,
-        onFirstFrameRendered = onFirstFrameRendered,
-        onStreamError = onStreamError,
-    )
+    fun getPlayer(cameraId: String = DEFAULT_CAMERA_KEY): ExoPlayer? = sessions[cameraId]?.player
 
-    fun attachToPlayerView(playerView: androidx.media3.ui.PlayerView) {
-        val activePlayer = player
-        if (playerView.player !== activePlayer) {
-            playerView.player = activePlayer
-        }
+    open fun setMuted(cameraId: String, muted: Boolean) {
+        sessions[cameraId]?.player?.volume = if (muted) 0f else 1f
     }
 
-    fun getPlayer(): ExoPlayer? = player
-
-    fun setMuted(muted: Boolean) {
-        player?.volume = if (muted) 0f else 1f
+    open fun releaseCamera(cameraId: String) {
+        val existing = sessions.remove(cameraId) ?: return
+        runCatching { existing.player.removeListener(existing.listener) }
+        runCatching { existing.player.release() }
     }
 
-    fun release() {
-        currentListener?.let { listener ->
-            player?.removeListener(listener)
-        }
-        currentListener = null
-        player?.release()
-        player = null
+    open fun release() {
+        val keys = sessions.keys.toList()
+        keys.forEach { releaseCamera(it) }
+    }
+
+    companion object {
+        const val DEFAULT_CAMERA_KEY = "__default__"
     }
 }

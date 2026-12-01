@@ -73,12 +73,13 @@ import com.example.ui.viewmodel.NestInstantUiState
 fun LiveFocusScreen(
     cameraId: String,
     uiState: NestInstantUiState,
-    exoPlayer: ExoPlayer?,
+    exoPlayers: Map<String, ExoPlayer>,
     webRtcEngine: WebRtcEngine,
     isInPictureInPictureMode: Boolean,
-    onSwitchCamera: (NestCamera) -> Unit,
-    onToggleMute: () -> Unit,
-    onSetTwoWayMic: (Boolean) -> Unit,
+    onEnsureStream: (NestCamera) -> Unit,
+    onReconnectCamera: (NestCamera) -> Unit,
+    onToggleMute: (String) -> Unit,
+    onSetTwoWayMic: (String, Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
     onEnterPip: () -> Unit,
     onBack: () -> Unit,
@@ -93,19 +94,22 @@ fun LiveFocusScreen(
     val activeCamera = uiState.cameras.firstOrNull { it.id == selectedCameraId }
         ?: uiState.cameras.firstOrNull()
 
+    val cameraStreamState = activeCamera?.let { uiState.streamStateFor(it.id) } ?: StreamState.Idle
+    val cameraExoPlayer = activeCamera?.let { exoPlayers[it.id] }
+
     LaunchedEffect(activeCamera?.id) {
         if (activeCamera != null) {
-            val current = uiState.streamState
-            if (current !is StreamState.Live || current.cameraId != activeCamera.id) {
-                onSwitchCamera(activeCamera)
-            }
+            onEnsureStream(activeCamera)
         }
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) onSetTwoWayMic(true)
+        val cam = activeCamera
+        if (granted && cam != null) {
+            onSetTwoWayMic(cam.id, true)
+        }
     }
 
     Box(
@@ -122,11 +126,11 @@ fun LiveFocusScreen(
         if (activeCamera != null) {
             LiveVideoSurface(
                 camera = activeCamera,
-                streamState = uiState.streamState,
+                streamState = cameraStreamState,
                 webRtcEngine = webRtcEngine,
-                exoPlayer = exoPlayer,
+                exoPlayer = cameraExoPlayer,
                 onFirstWebRtcFrame = onFirstWebRtcFrame,
-                onRetryStream = { onSwitchCamera(activeCamera) },
+                onRetryStream = { onReconnectCamera(activeCamera) },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -191,11 +195,12 @@ fun LiveFocusScreen(
                             }
                         }
 
-                        val live = uiState.streamState as? StreamState.Live
+                        val live = cameraStreamState as? StreamState.Live
                         if (live != null && live.cameraId == activeCamera?.id) {
                             Surface(
                                 color = Color.Black.copy(alpha = 0.65f),
                                 shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("focus_live_pill"),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -207,10 +212,15 @@ fun LiveFocusScreen(
                                             .size(8.dp)
                                             .background(MaterialTheme.colorScheme.tertiary, CircleShape),
                                     )
-                                    val ttff = live.firstFrameMs?.let { "${it}ms" } ?: "${live.signalingMs}ms"
-                                    val proto = if (live.protocol == StreamProtocol.WEB_RTC) "WEBRTC" else "RTSP"
+                                    val pillText = if (uiState.preferences.showStreamingDiagnostics) {
+                                        val ttff = live.firstFrameMs?.let { "${it}ms" } ?: "${live.signalingMs}ms"
+                                        val proto = if (live.protocol == StreamProtocol.WEB_RTC) "WEBRTC" else "RTSP"
+                                        "$proto · $ttff"
+                                    } else {
+                                        "LIVE"
+                                    }
                                     Text(
-                                        text = "$proto · $ttff",
+                                        text = pillText,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                     )
@@ -229,7 +239,6 @@ fun LiveFocusScreen(
                                     selected = selected,
                                     onClick = {
                                         selectedCameraId = cam.id
-                                        onSwitchCamera(cam)
                                     },
                                     label = { Text(cam.displayName) },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -263,11 +272,11 @@ fun LiveFocusScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val live = uiState.streamState as? StreamState.Live
+                    val live = cameraStreamState as? StreamState.Live
                     val isThisLive = live != null && live.cameraId == activeCamera?.id
 
                     FilledIconButton(
-                        onClick = onToggleMute,
+                        onClick = { activeCamera?.let { onToggleMute(it.id) } },
                         enabled = isThisLive,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = Color.White.copy(alpha = 0.16f),
@@ -292,13 +301,13 @@ fun LiveFocusScreen(
                         FilledIconButton(
                             onClick = {
                                 if (micActive) {
-                                    onSetTwoWayMic(false)
+                                    onSetTwoWayMic(activeCamera.id, false)
                                 } else {
                                     val granted = ContextCompat.checkSelfPermission(
                                         context,
                                         Manifest.permission.RECORD_AUDIO,
                                     ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) onSetTwoWayMic(true)
+                                    if (granted) onSetTwoWayMic(activeCamera.id, true)
                                     else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             },
@@ -318,7 +327,7 @@ fun LiveFocusScreen(
                     }
 
                     FilledIconButton(
-                        onClick = { activeCamera?.let(onSwitchCamera) },
+                        onClick = { activeCamera?.let(onReconnectCamera) },
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = Color.White.copy(alpha = 0.16f),
                             contentColor = Color.White,

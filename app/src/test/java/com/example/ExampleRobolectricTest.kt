@@ -1,6 +1,9 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -298,14 +301,14 @@ class ExampleRobolectricTest {
             NestInstantTheme {
                 CameraGrid(
                     cameras = devices,
-                    streamState = StreamState.Idle,
-                    exoPlayer = null,
+                    streamStates = emptyMap(),
+                    exoPlayers = emptyMap(),
                     webRtcEngine = WebRtcEngine(context),
                     deviceSyncError = null,
                     onStartStream = {},
                     onStopStream = {},
                     onToggleMute = {},
-                    onToggleTwoWayMic = {},
+                    onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
                     onPinCamera = {},
                     onEnterPip = {},
@@ -500,8 +503,8 @@ class ExampleRobolectricTest {
             NestInstantTheme {
                 CameraGrid(
                     cameras = devices,
-                    streamState = StreamState.Idle,
-                    exoPlayer = null,
+                    streamStates = emptyMap(),
+                    exoPlayers = emptyMap(),
                     webRtcEngine = WebRtcEngine(context),
                     deviceSyncError = null,
                     isRefreshing = false,
@@ -509,7 +512,7 @@ class ExampleRobolectricTest {
                     onStartStream = {},
                     onStopStream = {},
                     onToggleMute = {},
-                    onToggleTwoWayMic = {},
+                    onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
                     onPinCamera = {},
                     onEnterPip = {},
@@ -616,14 +619,14 @@ class ExampleRobolectricTest {
             NestInstantTheme {
                 CameraGrid(
                     cameras = devices,
-                    streamState = StreamState.Idle,
-                    exoPlayer = null,
+                    streamStates = emptyMap(),
+                    exoPlayers = emptyMap(),
                     webRtcEngine = WebRtcEngine(context),
                     deviceSyncError = null,
                     onStartStream = {},
                     onStopStream = {},
                     onToggleMute = {},
-                    onToggleTwoWayMic = {},
+                    onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
                     onPinCamera = {},
                     onEnterPip = {},
@@ -714,14 +717,14 @@ class ExampleRobolectricTest {
             NestInstantTheme {
                 CameraGrid(
                     cameras = devices,
-                    streamState = StreamState.Idle,
-                    exoPlayer = null,
+                    streamStates = emptyMap(),
+                    exoPlayers = emptyMap(),
                     webRtcEngine = WebRtcEngine(context),
                     deviceSyncError = null,
                     onStartStream = {},
                     onStopStream = {},
                     onToggleMute = {},
-                    onToggleTwoWayMic = {},
+                    onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
                     onPinCamera = {},
                     onEnterPip = {},
@@ -738,6 +741,276 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-online"))
         composeRule.onNodeWithTag("offline_badge_cam-online", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("offline_overlay_cam-online", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `cameraGrid hides technical latency and protocol labels unless showStreamingDiagnostics is enabled`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rtspManager = RtspPlayerManager(context)
+        val player = rtspManager.playStreamUrl(
+            cameraId = "door-1",
+            streamUrl = "rtsps://stream.nest.example/live/door-1",
+            bufferMs = 150,
+            muteAudioOnStart = true,
+        )
+        try {
+            val devices = listOf(
+                NestCamera(
+                    id = "door-1",
+                    resourceName = "enterprises/p/devices/door-1",
+                    displayName = "Front Doorbell",
+                    roomName = "Porch",
+                    type = CameraDeviceType.DOORBELL,
+                    supportedProtocols = listOf(StreamProtocol.RTSP),
+                    supportsTwoWayAudio = false,
+                    isPinnedDoorbell = true,
+                    lastLatencyMs = 887L,
+                ),
+                NestCamera(
+                    id = "cam-2",
+                    resourceName = "enterprises/p/devices/cam-2",
+                    displayName = "Backyard Cam",
+                    roomName = "Yard",
+                    type = CameraDeviceType.CAMERA,
+                    supportedProtocols = listOf(StreamProtocol.RTSP),
+                    supportsTwoWayAudio = false,
+                    lastLatencyMs = 923L,
+                ),
+            )
+            val liveStates = mapOf(
+                "door-1" to StreamState.Live(
+                    cameraId = "door-1",
+                    protocol = StreamProtocol.RTSP,
+                    mediaSessionId = null,
+                    rtspUrl = "rtsps://stream.nest.example/live/door-1",
+                    streamExtensionToken = "ext-1",
+                    expiresAtEpochMs = System.currentTimeMillis() + 60_000L,
+                    signalingMs = 450L,
+                    firstFrameMs = 887L,
+                    isAudioMuted = true,
+                    isTwoWayMicActive = false,
+                )
+            )
+
+            var showDiagnostics by mutableStateOf(false)
+            composeRule.setContent {
+                NestInstantTheme {
+                    CameraGrid(
+                        cameras = devices,
+                        streamStates = liveStates,
+                        exoPlayers = mapOf("door-1" to player),
+                        webRtcEngine = WebRtcEngine(context),
+                        deviceSyncError = null,
+                        showStreamingDiagnostics = showDiagnostics,
+                        onStartStream = {},
+                        onStopStream = {},
+                        onToggleMute = {},
+                        onToggleTwoWayMic = { _, _ -> },
+                        onFirstWebRtcFrame = {},
+                        onPinCamera = {},
+                        onEnterPip = {},
+                        onExpandFocus = {},
+                    )
+                }
+            }
+
+            // Default: friendly LIVE badge, no ms/protocol jargon
+            composeRule.onNodeWithText("LIVE").assertIsDisplayed()
+            composeRule.onNodeWithText("RTSP · 887ms").assertDoesNotExist()
+            composeRule.onNodeWithText("LAST 923ms").assertDoesNotExist()
+            composeRule.onNodeWithText("Yard · 923ms").assertDoesNotExist()
+
+            // Advanced diagnostics enabled: protocol and latency appear
+            showDiagnostics = true
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("RTSP · 887ms").assertIsDisplayed()
+            composeRule.onNodeWithText("LAST 923ms").assertIsDisplayed()
+            composeRule.onNodeWithText("Yard · 923ms").assertIsDisplayed()
+        } finally {
+            rtspManager.release()
+        }
+    }
+
+    @Test
+    fun `viewModel streams multiple online cameras simultaneously and auto-recovers on foreground`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val sessionFlow = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(
+            AuthSession(
+                accessToken = "tok-multi",
+                refreshToken = "ref-multi",
+                expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
+                accountEmail = "resident@example.com",
+            )
+        )
+        val emailFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>("resident@example.com")
+        val prefsStore = object : TokenAndPrefsStore(context) {
+            override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
+            override val verifiedAccountEmailFlow: kotlinx.coroutines.flow.Flow<String?> = emailFlow
+        }
+        val createdPlayers = mutableListOf<androidx.media3.exoplayer.ExoPlayer>()
+        val rtspManager = object : RtspPlayerManager(context) {
+            override fun playStreamUrl(
+                cameraId: String,
+                streamUrl: String,
+                bufferMs: Int,
+                muteAudioOnStart: Boolean,
+                onFirstFrameRendered: () -> Unit,
+                onStreamError: (String) -> Unit,
+            ): androidx.media3.exoplayer.ExoPlayer {
+                return androidx.media3.exoplayer.ExoPlayer.Builder(context).build().also {
+                    it.volume = if (muteAudioOnStart) 0f else 1f
+                    createdPlayers.add(it)
+                }
+            }
+
+            override fun release() {
+                createdPlayers.forEach { runCatching { it.release() } }
+                createdPlayers.clear()
+                super.release()
+            }
+        }
+        val webRtcEngine = WebRtcEngine(context)
+        try {
+            prefsStore.updatePreferWebRtc(false)
+
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
+                    projectId = "test-project-id",
+                    clientId = "test-client-id",
+                    hasClientSecret = false,
+                )
+
+                override suspend fun getValidAccessToken(): Result<String> =
+                    Result.success("tok-multi")
+            }
+
+            var generateCalls = 0
+            val multiApi = object : SdmApiService {
+                override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse {
+                    return SdmDevicesResponse(
+                        devices = listOf(
+                            SdmDeviceDto(
+                                name = "enterprises/test-project-id/devices/door-1",
+                                type = "sdm.devices.types.DOORBELL",
+                                traits = mapOf(
+                                    "sdm.devices.traits.Info" to mapOf("customName" to "Front Door"),
+                                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                                    "sdm.devices.traits.Connectivity" to mapOf("status" to "ONLINE"),
+                                ),
+                            ),
+                            SdmDeviceDto(
+                                name = "enterprises/test-project-id/devices/cam-2",
+                                type = "sdm.devices.types.CAMERA",
+                                traits = mapOf(
+                                    "sdm.devices.traits.Info" to mapOf("customName" to "Backyard"),
+                                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                                    "sdm.devices.traits.Connectivity" to mapOf("status" to "ONLINE"),
+                                ),
+                            ),
+                            SdmDeviceDto(
+                                name = "enterprises/test-project-id/devices/cam-off",
+                                type = "sdm.devices.types.CAMERA",
+                                traits = mapOf(
+                                    "sdm.devices.traits.Info" to mapOf("customName" to "Offline Shed"),
+                                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                                    "sdm.devices.traits.Connectivity" to mapOf("status" to "OFFLINE"),
+                                ),
+                            ),
+                        )
+                    )
+                }
+
+                override suspend fun executeCommand(
+                    bearerToken: String,
+                    projectId: String,
+                    deviceId: String,
+                    body: ExecuteCommandRequest,
+                ): ExecuteCommandResponse {
+                    if (body.command.endsWith("GenerateRtspStream")) {
+                        generateCalls++
+                        return ExecuteCommandResponse(
+                            results = mapOf(
+                                "streamUrls" to mapOf("rtspUrl" to "rtsps://stream.nest.example/live/$deviceId"),
+                                "streamExtensionToken" to "ext-$deviceId",
+                                "expiresAt" to "2026-11-30T23:59:00.000Z",
+                            )
+                        )
+                    }
+                    return ExecuteCommandResponse()
+                }
+            }
+
+            val repo = NestCameraRepository(
+                sdmApi = multiApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val vm = com.example.ui.viewmodel.NestInstantViewModel(
+                oAuthManager = oauthManager,
+                cameraRepository = repo,
+                prefsStore = prefsStore,
+                webRtcEngine = webRtcEngine,
+                rtspPlayerManager = rtspManager,
+            )
+
+            // Wait until both online cameras reach StreamState.Live simultaneously
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                val states = vm.uiState.value.streamStates
+                if (states["door-1"] is StreamState.Live && states["cam-2"] is StreamState.Live) {
+                    break
+                }
+                Thread.sleep(25)
+            }
+
+            val statesBeforeSleep = vm.uiState.value.streamStates
+            assertTrue(
+                "Expected door-1 Live, got streamStates=$statesBeforeSleep auth=${vm.uiState.value.authStatus} syncError=${vm.uiState.value.deviceSyncError} cameras=${vm.uiState.value.cameras.map { it.id }}",
+                statesBeforeSleep["door-1"] is StreamState.Live,
+            )
+            assertTrue(statesBeforeSleep["cam-2"] is StreamState.Live)
+            assertFalse(statesBeforeSleep.containsKey("cam-off"))
+
+            // Rapidly switching/stopping one camera must never produce a "Coroutine" cancellation error
+            val cam2 = vm.uiState.value.cameras.first { it.id == "cam-2" }
+            vm.startStream(cam2, forceRestart = true)
+            vm.startStream(cam2, forceRestart = true)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            val afterRapidSwitch = vm.uiState.value.streamStateFor("cam-2")
+            assertFalse(afterRapidSwitch is StreamState.Error && afterRapidSwitch.message.contains("Coroutine", ignoreCase = true))
+
+            // Simulate phone going to sleep -> streams pause cleanly -> wake restores both streams
+            val callsBeforeSleep = generateCalls
+            vm.onAppBackgrounded(isChangingConfigurations = false, isInPipMode = false)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(vm.uiState.value.streamStates.isEmpty())
+
+            vm.onAppForegrounded()
+            val wakeDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < wakeDeadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                val states = vm.uiState.value.streamStates
+                if (states["door-1"] is StreamState.Live && states["cam-2"] is StreamState.Live) {
+                    break
+                }
+                Thread.sleep(25)
+            }
+
+            val statesAfterWake = vm.uiState.value.streamStates
+            assertTrue(statesAfterWake["door-1"] is StreamState.Live)
+            assertTrue(statesAfterWake["cam-2"] is StreamState.Live)
+            assertTrue(generateCalls > callsBeforeSleep)
+        } finally {
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
     }
 
     private class FakeSdmApiService : SdmApiService {

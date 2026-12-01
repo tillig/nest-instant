@@ -257,7 +257,7 @@ class NestCameraRepository(
         offerSdp: String,
     ): Result<NegotiatedStreamResult> = requestWebRtcStream(deviceId = camera.id, offerSdp = offerSdp)
 
-    suspend fun extendWebRtcStream(cameraId: String, mediaSessionId: String): Result<Long> = runCatching {
+    suspend fun extendWebRtcStream(cameraId: String, mediaSessionId: String): Result<Long> = try {
         val projectId = oAuthManager.getConfigStatus().projectId
         val token = oAuthManager.getValidAccessToken().getOrThrow()
         val response = sdmApi.executeCommand(
@@ -269,10 +269,14 @@ class NestCameraRepository(
                 params = mapOf("mediaSessionId" to mediaSessionId),
             ),
         )
-        parseIsoTimestampMs(response.results?.get("expiresAt") as? String)
+        Result.success(parseIsoTimestampMs(response.results?.get("expiresAt") as? String))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
-    suspend fun stopWebRtcStream(cameraId: String, mediaSessionId: String): Result<Unit> = runCatching {
+    suspend fun stopWebRtcStream(cameraId: String, mediaSessionId: String): Result<Unit> = try {
         val projectId = oAuthManager.getConfigStatus().projectId
         val token = oAuthManager.getValidAccessToken().getOrThrow()
         sdmApi.executeCommand(
@@ -284,6 +288,11 @@ class NestCameraRepository(
                 params = mapOf("mediaSessionId" to mediaSessionId),
             ),
         )
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     suspend fun startRtspStream(camera: NestCamera): Result<NegotiatedStreamResult> =
@@ -300,7 +309,7 @@ class NestCameraRepository(
         return IllegalStateException(message, e)
     }
 
-    suspend fun extendRtspStream(cameraId: String, extensionToken: String): Result<Long> = runCatching {
+    suspend fun extendRtspStream(cameraId: String, extensionToken: String): Result<Long> = try {
         val projectId = oAuthManager.getConfigStatus().projectId
         val token = oAuthManager.getValidAccessToken().getOrThrow()
         val response = sdmApi.executeCommand(
@@ -312,10 +321,14 @@ class NestCameraRepository(
                 params = mapOf("streamExtensionToken" to extensionToken),
             ),
         )
-        parseIsoTimestampMs(response.results?.get("expiresAt") as? String)
+        Result.success(parseIsoTimestampMs(response.results?.get("expiresAt") as? String))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
-    suspend fun stopRtspStream(cameraId: String, extensionToken: String): Result<Unit> = runCatching {
+    suspend fun stopRtspStream(cameraId: String, extensionToken: String): Result<Unit> = try {
         val projectId = oAuthManager.getConfigStatus().projectId
         val token = oAuthManager.getValidAccessToken().getOrThrow()
         sdmApi.executeCommand(
@@ -327,6 +340,11 @@ class NestCameraRepository(
                 params = mapOf("streamExtensionToken" to extensionToken),
             ),
         )
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     suspend fun recordMeasuredLatency(cameraId: String, latencyMs: Long) {

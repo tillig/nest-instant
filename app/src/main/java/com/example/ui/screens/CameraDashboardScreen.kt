@@ -37,6 +37,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -57,13 +61,13 @@ import com.example.ui.viewmodel.NestInstantUiState
 @Composable
 fun CameraDashboardScreen(
     uiState: NestInstantUiState,
-    exoPlayer: ExoPlayer?,
+    exoPlayers: Map<String, ExoPlayer>,
     webRtcEngine: WebRtcEngine,
     onRefreshCameras: () -> Unit,
     onStartStream: (NestCamera) -> Unit,
-    onStopStream: () -> Unit,
-    onToggleMute: () -> Unit,
-    onSetTwoWayMic: (Boolean) -> Unit,
+    onStopStream: (String) -> Unit,
+    onToggleMute: (String) -> Unit,
+    onSetTwoWayMic: (String, Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
     onPinCamera: (String) -> Unit,
     onOpenFocus: (String) -> Unit,
@@ -72,11 +76,14 @@ fun CameraDashboardScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var pendingMicCameraId by remember { mutableStateOf<String?>(null) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            onSetTwoWayMic(true)
+        val camId = pendingMicCameraId
+        pendingMicCameraId = null
+        if (granted && camId != null) {
+            onSetTwoWayMic(camId, true)
         }
     }
 
@@ -99,7 +106,10 @@ fun CameraDashboardScreen(
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                         )
-                        LiveStatusPill(streamState = uiState.streamState)
+                        LiveStatusPill(
+                            streamStates = uiState.streamStates,
+                            showDiagnostics = uiState.preferences.showStreamingDiagnostics,
+                        )
                     }
                 },
                 actions = {
@@ -156,26 +166,28 @@ fun CameraDashboardScreen(
             } else {
                 CameraGrid(
                     cameras = uiState.cameras,
-                    streamState = uiState.streamState,
-                    exoPlayer = exoPlayer,
+                    streamStates = uiState.streamStates,
+                    exoPlayers = exoPlayers,
                     webRtcEngine = webRtcEngine,
                     deviceSyncError = uiState.deviceSyncError,
+                    showStreamingDiagnostics = uiState.preferences.showStreamingDiagnostics,
                     isRefreshing = uiState.isRefreshingDevices,
                     onRefresh = onRefreshCameras,
                     onStartStream = onStartStream,
                     onStopStream = onStopStream,
                     onToggleMute = onToggleMute,
-                    onToggleTwoWayMic = { currentlyActive ->
+                    onToggleTwoWayMic = { cameraId, currentlyActive ->
                         if (currentlyActive) {
-                            onSetTwoWayMic(false)
+                            onSetTwoWayMic(cameraId, false)
                         } else {
                             val granted = ContextCompat.checkSelfPermission(
                                 context,
                                 Manifest.permission.RECORD_AUDIO,
                             ) == PackageManager.PERMISSION_GRANTED
                             if (granted) {
-                                onSetTwoWayMic(true)
+                                onSetTwoWayMic(cameraId, true)
                             } else {
+                                pendingMicCameraId = cameraId
                                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         }
@@ -184,11 +196,8 @@ fun CameraDashboardScreen(
                     onPinCamera = onPinCamera,
                     onEnterPip = onEnterPip,
                     onExpandFocus = { camera ->
-                        val isLive = uiState.streamState is StreamState.Live &&
-                            uiState.streamState.cameraId == camera.id
-                        val isNegotiating = uiState.streamState is StreamState.Negotiating &&
-                            uiState.streamState.cameraId == camera.id
-                        if (!isLive && !isNegotiating) {
+                        val camState = uiState.streamStateFor(camera.id)
+                        if (camState !is StreamState.Live && camState !is StreamState.Negotiating) {
                             onStartStream(camera)
                         }
                         onOpenFocus(camera.id)
@@ -200,27 +209,40 @@ fun CameraDashboardScreen(
 }
 
 @Composable
-private fun LiveStatusPill(streamState: StreamState) {
-    val (label, dotColor, bgColor) = when (streamState) {
-        is StreamState.Live -> {
-            val ttff = streamState.firstFrameMs?.let { "${it}ms" } ?: "SYNC"
+private fun LiveStatusPill(
+    streamStates: Map<String, StreamState>,
+    showDiagnostics: Boolean,
+) {
+    val liveStreams = streamStates.values.filterIsInstance<StreamState.Live>()
+    val negotiatingCount = streamStates.values.count { it is StreamState.Negotiating }
+    val errorCount = streamStates.values.count { it is StreamState.Error }
+
+    val (label, dotColor, bgColor) = when {
+        liveStreams.isNotEmpty() -> {
+            val base = if (liveStreams.size > 1) "${liveStreams.size} LIVE" else "LIVE"
+            val text = if (showDiagnostics) {
+                val fastestMs = liveStreams.mapNotNull { it.firstFrameMs }.minOrNull()
+                if (fastestMs != null) "$base · ${fastestMs}ms" else base
+            } else {
+                base
+            }
             Triple(
-                "LIVE · $ttff",
+                text,
                 MaterialTheme.colorScheme.tertiary,
                 MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
             )
         }
-        is StreamState.Negotiating -> Triple(
+        negotiatingCount > 0 -> Triple(
             "CONNECTING",
             MaterialTheme.colorScheme.secondary,
             MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
         )
-        is StreamState.Error -> Triple(
+        errorCount > 0 -> Triple(
             "RETRY",
             MaterialTheme.colorScheme.error,
             MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
         )
-        StreamState.Idle -> Triple(
+        else -> Triple(
             "STANDBY",
             MaterialTheme.colorScheme.onSurfaceVariant,
             MaterialTheme.colorScheme.surfaceVariant,
@@ -230,6 +252,7 @@ private fun LiveStatusPill(streamState: StreamState) {
     Surface(
         color = bgColor,
         shape = RoundedCornerShape(999.dp),
+        modifier = Modifier.testTag("dashboard_status_pill"),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

@@ -80,11 +80,16 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.warmupBrowser(this)
+        viewModel.onAppForegrounded()
     }
 
     override fun onStop() {
         super.onStop()
         viewModel.unbindBrowser(this)
+        viewModel.onAppBackgrounded(
+            isChangingConfigurations = isChangingConfigurations,
+            isInPipMode = inPipMode,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -133,7 +138,7 @@ private fun NestInstantRoot(
     onEnterPip: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val exoPlayer by viewModel.activeExoPlayer.collectAsStateWithLifecycle()
+    val exoPlayers by viewModel.activeExoPlayers.collectAsStateWithLifecycle()
     val navController = rememberNavController()
 
     when (uiState.authStatus) {
@@ -183,13 +188,13 @@ private fun NestInstantRoot(
                 composable<RouteDashboard> {
                     CameraDashboardScreen(
                         uiState = uiState,
-                        exoPlayer = exoPlayer,
+                        exoPlayers = exoPlayers,
                         webRtcEngine = viewModel.webRtcEngine,
                         onRefreshCameras = { viewModel.refreshCameras(silent = false) },
                         onStartStream = { viewModel.startStream(it) },
-                        onStopStream = { viewModel.stopActiveStream() },
-                        onToggleMute = { viewModel.toggleAudioMute() },
-                        onSetTwoWayMic = { viewModel.setTwoWayMicEnabled(it) },
+                        onStopStream = { viewModel.stopStream(it) },
+                        onToggleMute = { viewModel.toggleAudioMute(it) },
+                        onSetTwoWayMic = { camId, enabled -> viewModel.setTwoWayMicEnabled(camId, enabled) },
                         onFirstWebRtcFrame = { viewModel.onFirstVideoFrameRendered(it) },
                         onPinCamera = { viewModel.pinDoorbellCamera(it) },
                         onOpenFocus = { camId ->
@@ -211,12 +216,13 @@ private fun NestInstantRoot(
                     LiveFocusScreen(
                         cameraId = route.cameraId,
                         uiState = uiState,
-                        exoPlayer = exoPlayer,
+                        exoPlayers = exoPlayers,
                         webRtcEngine = viewModel.webRtcEngine,
                         isInPictureInPictureMode = isInPictureInPictureMode,
-                        onSwitchCamera = { viewModel.startStream(it) },
-                        onToggleMute = { viewModel.toggleAudioMute() },
-                        onSetTwoWayMic = { viewModel.setTwoWayMicEnabled(it) },
+                        onEnsureStream = { viewModel.ensureCameraStreaming(it) },
+                        onReconnectCamera = { viewModel.startStream(it, forceRestart = true) },
+                        onToggleMute = { viewModel.toggleAudioMute(it) },
+                        onSetTwoWayMic = { camId, enabled -> viewModel.setTwoWayMicEnabled(camId, enabled) },
                         onFirstWebRtcFrame = { viewModel.onFirstVideoFrameRendered(it) },
                         onEnterPip = onEnterPip,
                         onBack = { navController.popBackStack() },
@@ -230,6 +236,7 @@ private fun NestInstantRoot(
                         onPreferWebRtcChanged = viewModel::updatePreferWebRtc,
                         onMuteOnStartChanged = viewModel::updateMuteOnStart,
                         onRtspBufferChanged = viewModel::updateRtspBufferMs,
+                        onShowStreamingDiagnosticsChanged = viewModel::updateShowStreamingDiagnostics,
                         onSignOut = onSignOut,
                         onBack = { navController.popBackStack() },
                     )

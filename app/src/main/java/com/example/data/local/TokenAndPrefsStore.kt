@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.map
 
 private val Context.nestInstantDataStore by preferencesDataStore(name = "nestinstant_prefs")
 
-class TokenAndPrefsStore(private val context: Context) {
+open class TokenAndPrefsStore(private val context: Context) {
 
     private object Keys {
         val ENC_ACCESS_TOKEN = stringPreferencesKey("enc_access_token")
@@ -32,19 +32,21 @@ class TokenAndPrefsStore(private val context: Context) {
         val MUTE_ON_START = booleanPreferencesKey("mute_on_start")
         val RTSP_BUFFER_MS = intPreferencesKey("rtsp_buffer_ms")
         val PINNED_CAMERA_ID = stringPreferencesKey("pinned_camera_id")
+        val SHOW_STREAMING_DIAGNOSTICS = booleanPreferencesKey("show_streaming_diagnostics")
     }
 
-    val preferencesFlow: Flow<AppPreferences> = context.nestInstantDataStore.data.map { prefs ->
+    open val preferencesFlow: Flow<AppPreferences> = context.nestInstantDataStore.data.map { prefs ->
         AppPreferences(
             autoConnectPrimary = prefs[Keys.AUTO_CONNECT_PRIMARY] ?: true,
             preferWebRtc = prefs[Keys.PREFER_WEBRTC] ?: true,
             muteOnStart = prefs[Keys.MUTE_ON_START] ?: true,
             rtspBufferMs = prefs[Keys.RTSP_BUFFER_MS] ?: 150,
             pinnedCameraId = prefs[Keys.PINNED_CAMERA_ID]?.takeIf { it.isNotBlank() },
+            showStreamingDiagnostics = prefs[Keys.SHOW_STREAMING_DIAGNOSTICS] ?: false,
         )
     }
 
-    val authSessionFlow: Flow<AuthSession?> = context.nestInstantDataStore.data.map { prefs ->
+    open val authSessionFlow: Flow<AuthSession?> = context.nestInstantDataStore.data.map { prefs ->
         val encAccess = prefs[Keys.ENC_ACCESS_TOKEN].orEmpty()
         val encRefresh = prefs[Keys.ENC_REFRESH_TOKEN].orEmpty()
         val expiresAt = prefs[Keys.TOKEN_EXPIRES_AT] ?: 0L
@@ -65,7 +67,7 @@ class TokenAndPrefsStore(private val context: Context) {
         }
     }
 
-    val verifiedAccountEmailFlow: Flow<String?> = context.nestInstantDataStore.data.map { prefs ->
+    open val verifiedAccountEmailFlow: Flow<String?> = context.nestInstantDataStore.data.map { prefs ->
         KeystoreCrypto.decrypt(prefs[Keys.ENC_ACCOUNT_EMAIL].orEmpty()).takeIf { it.isNotBlank() }
     }
 
@@ -146,5 +148,9 @@ class TokenAndPrefsStore(private val context: Context) {
             if (cameraId == null) it.remove(Keys.PINNED_CAMERA_ID)
             else it[Keys.PINNED_CAMERA_ID] = cameraId
         }
+    }
+
+    suspend fun updateShowStreamingDiagnostics(enabled: Boolean) {
+        context.nestInstantDataStore.edit { it[Keys.SHOW_STREAMING_DIAGNOSTICS] = enabled }
     }
 }

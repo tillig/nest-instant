@@ -29,6 +29,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -73,34 +75,34 @@ fun LiveVideoSurface(
     ) {
         when {
             isThisCameraLive -> {
-                val liveState = streamState as StreamState.Live
-                if (liveState.protocol == StreamProtocol.WEB_RTC) {
-                    WebRtcSurfaceView(
-                        cameraId = camera.id,
-                        webRtcEngine = webRtcEngine,
-                        onFirstFrame = { onFirstWebRtcFrame(camera.id) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else if (liveState.protocol == StreamProtocol.RTSP && exoPlayer != null) {
-                    Media3LivePlayerView(
-                        exoPlayer = exoPlayer,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                key(camera.id) {
+                    if (streamState.protocol == StreamProtocol.WEB_RTC) {
+                        WebRtcSurfaceView(
+                            cameraId = camera.id,
+                            webRtcEngine = webRtcEngine,
+                            onFirstFrame = { onFirstWebRtcFrame(camera.id) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (streamState.protocol == StreamProtocol.RTSP && exoPlayer != null) {
+                        Media3LivePlayerView(
+                            exoPlayer = exoPlayer,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
 
                 // Connecting shimmer until first video frame lands
-                if (liveState.firstFrameMs == null) {
-                    ConnectingOverlay(label = "Syncing first frame…")
+                if (streamState.firstFrameMs == null) {
+                    ConnectingOverlay(label = "Starting video…")
                 }
             }
 
             isThisCameraNegotiating -> {
                 StandbyBackdrop()
-                ConnectingOverlay(label = "Direct handshake…")
+                ConnectingOverlay(label = "Connecting…")
             }
 
             isThisCameraError -> {
-                val errorState = streamState as StreamState.Error
                 StandbyBackdrop()
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -115,7 +117,7 @@ fun LiveVideoSurface(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = errorState.message,
+                        text = streamState.message,
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.9f),
                         textAlign = TextAlign.Center,
@@ -276,6 +278,7 @@ private fun WebRtcSurfaceView(
     onFirstFrame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val latestOnFirstFrame by rememberUpdatedState(onFirstFrame)
     val rendererHolder = androidx.compose.runtime.remember(cameraId) {
         arrayOfNulls<SurfaceViewRenderer>(1)
     }
@@ -283,18 +286,22 @@ private fun WebRtcSurfaceView(
         factory = { ctx ->
             SurfaceViewRenderer(ctx).also { renderer ->
                 rendererHolder[0] = renderer
-                webRtcEngine.attachSurfaceRenderer(renderer, onFirstFrame)
+                webRtcEngine.attachSurfaceRenderer(cameraId, renderer) {
+                    latestOnFirstFrame()
+                }
             }
         },
         update = { renderer ->
             rendererHolder[0] = renderer
-            webRtcEngine.attachSurfaceRenderer(renderer, onFirstFrame)
+            webRtcEngine.attachSurfaceRenderer(cameraId, renderer) {
+                latestOnFirstFrame()
+            }
         },
         modifier = modifier.testTag("webrtc_surface_$cameraId"),
     )
     DisposableEffect(cameraId) {
         onDispose {
-            rendererHolder[0]?.let { webRtcEngine.detachSurfaceRenderer(it) }
+            rendererHolder[0]?.let { webRtcEngine.detachSurfaceRenderer(cameraId, it) }
             rendererHolder[0] = null
         }
     }

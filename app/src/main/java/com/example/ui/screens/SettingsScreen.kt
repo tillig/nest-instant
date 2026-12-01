@@ -59,6 +59,7 @@ fun SettingsScreen(
     onPreferWebRtcChanged: (Boolean) -> Unit,
     onMuteOnStartChanged: (Boolean) -> Unit,
     onRtspBufferChanged: (Int) -> Unit,
+    onShowStreamingDiagnosticsChanged: (Boolean) -> Unit,
     onSignOut: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -128,7 +129,7 @@ fun SettingsScreen(
 
                         ToggleSettingRow(
                             title = "Auto-connect on launch",
-                            subtitle = "Start streaming your pinned doorbell immediately when NestInstant opens.",
+                            subtitle = "Start live video feeds for all online cameras as soon as NestInstant opens.",
                             checked = uiState.preferences.autoConnectPrimary,
                             onCheckedChange = onAutoConnectChanged,
                             testTag = "switch_auto_connect",
@@ -183,7 +184,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "CONNECTION DIAGNOSTICS",
+                            text = "ACCOUNT & PROJECT",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -205,6 +206,30 @@ fun SettingsScreen(
                         DiagnosticRow(
                             label = "Token Auto-Refresh Window",
                             value = expiryText,
+                        )
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "ADVANCED",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        ToggleSettingRow(
+                            title = "Show streaming diagnostics",
+                            subtitle = "Display live connection protocol (WebRTC or RTSP) and startup time in milliseconds on camera feeds.",
+                            checked = uiState.preferences.showStreamingDiagnostics,
+                            onCheckedChange = onShowStreamingDiagnosticsChanged,
+                            testTag = "switch_streaming_diagnostics",
                         )
                     }
                 }
