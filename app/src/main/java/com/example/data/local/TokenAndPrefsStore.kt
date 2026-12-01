@@ -16,7 +16,13 @@ import kotlinx.coroutines.flow.map
 
 private val Context.nestInstantDataStore by preferencesDataStore(name = "nestinstant_prefs")
 
-open class TokenAndPrefsStore(private val context: Context) {
+open class TokenAndPrefsStore(
+    private val context: Context,
+    private val defaultPubSubMonitorEnabled: Boolean =
+        com.example.notifications.NestPubSubEventParser.isValidSubscriptionPath(
+            com.example.BuildConfig.NEST_PUBSUB_SUBSCRIPTION
+        ),
+) {
 
     private object Keys {
         val ENC_ACCESS_TOKEN = stringPreferencesKey("enc_access_token")
@@ -38,9 +44,6 @@ open class TokenAndPrefsStore(private val context: Context) {
     }
 
     open val preferencesFlow: Flow<AppPreferences> = context.nestInstantDataStore.data.map { prefs ->
-        val defaultMonitorEnabled = com.example.notifications.NestPubSubEventParser.isValidSubscriptionPath(
-            com.example.BuildConfig.NEST_PUBSUB_SUBSCRIPTION
-        )
         AppPreferences(
             preferWebRtc = prefs[Keys.PREFER_WEBRTC] ?: true,
             muteOnStart = prefs[Keys.MUTE_ON_START] ?: true,
@@ -49,7 +52,7 @@ open class TokenAndPrefsStore(private val context: Context) {
             showStreamingDiagnostics = prefs[Keys.SHOW_STREAMING_DIAGNOSTICS] ?: false,
             notificationPromptShown = prefs[Keys.NOTIFICATION_PROMPT_SHOWN] ?: false,
             pubSubSubscription = prefs[Keys.PUBSUB_SUBSCRIPTION].orEmpty(),
-            pubSubMonitorEnabled = prefs[Keys.PUBSUB_MONITOR_ENABLED] ?: defaultMonitorEnabled,
+            pubSubMonitorEnabled = prefs[Keys.PUBSUB_MONITOR_ENABLED] ?: defaultPubSubMonitorEnabled,
         )
     }
 

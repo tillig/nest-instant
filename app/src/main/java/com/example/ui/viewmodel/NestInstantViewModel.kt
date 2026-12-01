@@ -1260,7 +1260,11 @@ class NestInstantViewModel(
                 if (!isActive || !isAppInForeground) break
 
                 pullResult.onSuccess { messages ->
-                    if (_uiState.value.pubSubStatusMessage?.contains("Listening") != true) {
+                    val currentState = _uiState.value
+                    val msg = currentState.pubSubStatusMessage
+                    if (!currentState.isTestingPubSub &&
+                        (msg == null || (!msg.startsWith("Listening") && !msg.startsWith("Connected")))
+                    ) {
                         _uiState.update { it.copy(pubSubStatusMessage = "Listening for live Pub/Sub doorbell events") }
                     }
                     if (messages.isNotEmpty()) {
@@ -1295,16 +1299,15 @@ class NestInstantViewModel(
 
         val camera = _uiState.value.cameras.firstOrNull { it.id == chime.deviceId }
         val cameraName = camera?.displayName ?: "Doorbell"
-        val shouldTrySnapshot = chime.eventId != null && (
-            camera == null ||
-                camera.supportsEventImage ||
-                camera.supportedProtocols.contains(StreamProtocol.RTSP)
-            )
-        val snapshot: Bitmap? = if (shouldTrySnapshot && chime.eventId != null) {
+        val eventId = chime.eventId
+        val canCaptureSnapshot = camera == null ||
+            camera.supportsEventImage ||
+            camera.supportedProtocols.contains(StreamProtocol.RTSP)
+        val snapshot: Bitmap? = if (eventId != null && canCaptureSnapshot) {
             withTimeoutOrNull(4_000L) {
                 cameraRepository.fetchDoorbellEventSnapshot(
                     deviceId = chime.deviceId,
-                    eventId = chime.eventId,
+                    eventId = eventId,
                 ).getOrNull()
             }
         } else {

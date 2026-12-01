@@ -1795,7 +1795,7 @@ class ExampleRobolectricTest {
             )
         )
         val emailFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>("resident@example.com")
-        val prefsStore = object : TokenAndPrefsStore(context) {
+        val prefsStore = object : TokenAndPrefsStore(context, defaultPubSubMonitorEnabled = false) {
             override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
             override val verifiedAccountEmailFlow: kotlinx.coroutines.flow.Flow<String?> = emailFlow
         }
@@ -2117,7 +2117,7 @@ class ExampleRobolectricTest {
             )
         )
         val emailFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>("resident@example.com")
-        val prefsStore = object : TokenAndPrefsStore(context) {
+        val prefsStore = object : TokenAndPrefsStore(context, defaultPubSubMonitorEnabled = false) {
             override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
             override val verifiedAccountEmailFlow: kotlinx.coroutines.flow.Flow<String?> = emailFlow
         }
