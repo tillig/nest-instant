@@ -272,6 +272,7 @@ private fun PriorityCameraCard(
                     subtitle = camera.roomName,
                     isLive = isLive,
                     isNegotiating = isNegotiating,
+                    showPinButton = false,
                     onPinCamera = onPinCamera,
                     onStartStream = onStartStream,
                     onExpandFocus = onExpandFocus,
@@ -368,6 +369,7 @@ private fun CameraGridItemCard(
                     subtitle = subtitle,
                     isLive = isLive,
                     isNegotiating = isNegotiating,
+                    showPinButton = true,
                     onPinCamera = onPinCamera,
                     onStartStream = onStartStream,
                     onExpandFocus = onExpandFocus,
@@ -477,6 +479,7 @@ private fun CameraCardHeaderRow(
     subtitle: String,
     isLive: Boolean,
     isNegotiating: Boolean,
+    showPinButton: Boolean,
     onPinCamera: () -> Unit,
     onStartStream: () -> Unit,
     onExpandFocus: () -> Unit,
@@ -516,25 +519,19 @@ private fun CameraCardHeaderRow(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = onPinCamera,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("pin_camera_${camera.id}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PushPin,
-                    contentDescription = if (camera.isPinnedDoorbell) {
-                        stringResource(R.string.cd_unpin_camera)
-                    } else {
-                        stringResource(R.string.cd_pin_doorbell)
-                    },
-                    tint = if (camera.isPinnedDoorbell) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+            if (showPinButton) {
+                IconButton(
+                    onClick = onPinCamera,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("pin_camera_${camera.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = stringResource(R.string.cd_pin_doorbell),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             FilledTonalIconButton(
                 onClick = {

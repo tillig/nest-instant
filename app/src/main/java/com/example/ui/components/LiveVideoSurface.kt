@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -9,9 +12,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,10 +37,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -42,7 +53,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.annotation.OptIn
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -54,6 +64,7 @@ import com.example.data.model.StreamProtocol
 import com.example.data.model.StreamState
 import com.example.streaming.WebRtcEngine
 import org.webrtc.SurfaceViewRenderer
+import kotlin.math.abs
 
 @Composable
 fun LiveVideoSurface(
@@ -283,34 +294,79 @@ private fun WebRtcSurfaceView(
     modifier: Modifier = Modifier,
 ) {
     val latestOnFirstFrame by rememberUpdatedState(onFirstFrame)
-    val rendererHolder = androidx.compose.runtime.remember(cameraId) {
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var videoAspectRatio by remember(cameraId) { mutableStateOf<Float?>(null) }
+    val rendererHolder = remember(cameraId) {
         arrayOfNulls<SurfaceViewRenderer>(1)
     }
-    AndroidView(
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).also { renderer ->
+
+    val onResolutionChanged: (Int, Int, Int) -> Unit = { width, height, rotation ->
+        val rotated = rotation % 180 != 0
+        val effectiveWidth = if (rotated) height else width
+        val effectiveHeight = if (rotated) width else height
+        if (effectiveWidth > 0 && effectiveHeight > 0) {
+            val newAspect = effectiveWidth.toFloat() / effectiveHeight.toFloat()
+            val applyAspect = {
+                val current = videoAspectRatio
+                if (current == null || abs(current - newAspect) > 0.02f) {
+                    videoAspectRatio = newAspect
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                applyAspect()
+            } else {
+                mainHandler.post(applyAspect)
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.clipToBounds(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val surfaceModifier = if (fillScreen) {
+            Modifier.fillMaxSize()
+        } else {
+            val aspect = videoAspectRatio ?: (16f / 9f)
+            val boxAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
+            if (aspect >= boxAspect) {
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspect)
+            } else {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(aspect, matchHeightConstraintsFirst = true)
+            }
+        }
+
+        AndroidView(
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).also { renderer ->
+                    rendererHolder[0] = renderer
+                    webRtcEngine.attachSurfaceRenderer(
+                        cameraId = cameraId,
+                        renderer = renderer,
+                        fillScreen = fillScreen,
+                        onFrameResolutionChanged = onResolutionChanged,
+                        onFirstFrameRendered = { latestOnFirstFrame() },
+                    )
+                }
+            },
+            update = { renderer ->
                 rendererHolder[0] = renderer
                 webRtcEngine.attachSurfaceRenderer(
                     cameraId = cameraId,
                     renderer = renderer,
                     fillScreen = fillScreen,
-                ) {
-                    latestOnFirstFrame()
-                }
-            }
-        },
-        update = { renderer ->
-            rendererHolder[0] = renderer
-            webRtcEngine.attachSurfaceRenderer(
-                cameraId = cameraId,
-                renderer = renderer,
-                fillScreen = fillScreen,
-            ) {
-                latestOnFirstFrame()
-            }
-        },
-        modifier = modifier.testTag("webrtc_surface_$cameraId"),
-    )
+                    onFrameResolutionChanged = onResolutionChanged,
+                    onFirstFrameRendered = { latestOnFirstFrame() },
+                )
+            },
+            modifier = surfaceModifier.testTag("webrtc_surface_$cameraId"),
+        )
+    }
+
     DisposableEffect(cameraId) {
         onDispose {
             rendererHolder[0]?.let { webRtcEngine.detachSurfaceRenderer(cameraId, it) }
@@ -326,7 +382,7 @@ fun Media3LivePlayerView(
     modifier: Modifier = Modifier,
     fillScreen: Boolean = false,
 ) {
-    val playerViewHolder = androidx.compose.runtime.remember {
+    val playerViewHolder = remember {
         arrayOfNulls<PlayerView>(1)
     }
 
@@ -354,6 +410,7 @@ fun Media3LivePlayerView(
             }
             if (playerView.resizeMode != targetMode) {
                 playerView.resizeMode = targetMode
+                playerView.requestLayout()
             }
             if (playerView.player !== exoPlayer) {
                 playerView.player = exoPlayer

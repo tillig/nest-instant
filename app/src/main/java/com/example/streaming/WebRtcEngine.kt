@@ -79,6 +79,9 @@ class WebRtcEngine(private val appContext: Context) {
     private val initializedRenderers: MutableSet<SurfaceViewRenderer> =
         Collections.newSetFromMap(IdentityHashMap())
     private val rendererCallbacks = IdentityHashMap<SurfaceViewRenderer, () -> Unit>()
+    private val rendererResolutionCallbacks =
+        IdentityHashMap<SurfaceViewRenderer, (width: Int, height: Int, rotation: Int) -> Unit>()
+    private val rendererFillModes = IdentityHashMap<SurfaceViewRenderer, Boolean>()
     private val rendererCameras = IdentityHashMap<SurfaceViewRenderer, String>()
 
     fun prewarm() {
@@ -345,13 +348,18 @@ class WebRtcEngine(private val appContext: Context) {
         cameraId: String,
         renderer: SurfaceViewRenderer,
         fillScreen: Boolean = false,
+        onFrameResolutionChanged: (width: Int, height: Int, rotation: Int) -> Unit = { _, _, _ -> },
         onFirstFrameRendered: () -> Unit,
     ) {
         val needsInit: Boolean
+        val scalingChanged: Boolean
         synchronized(rendererLock) {
             rendererCallbacks[renderer] = onFirstFrameRendered
+            rendererResolutionCallbacks[renderer] = onFrameResolutionChanged
             rendererCameras[renderer] = cameraId
             needsInit = initializedRenderers.add(renderer)
+            val previousFill = rendererFillModes.put(renderer, fillScreen)
+            scalingChanged = needsInit || previousFill != fillScreen
         }
 
         if (needsInit) {
@@ -363,18 +371,24 @@ class WebRtcEngine(private val appContext: Context) {
                         callback?.invoke()
                     }
 
-                    override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {}
+                    override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {
+                        val callback = synchronized(rendererLock) { rendererResolutionCallbacks[renderer] }
+                        callback?.invoke(width, height, rotation)
+                    }
                 },
             )
-            renderer.setEnableHardwareScaler(true)
+            // Keep Surface buffer locked to View layout size so adaptive bitrate resolution changes never shrink/snap
+            renderer.setEnableHardwareScaler(false)
             renderer.setZOrderMediaOverlay(false)
         }
 
-        renderer.setScalingType(
-            if (fillScreen) RendererCommon.ScalingType.SCALE_ASPECT_FILL
-            else RendererCommon.ScalingType.SCALE_ASPECT_FIT
-        )
-        renderer.requestLayout()
+        if (scalingChanged) {
+            renderer.setScalingType(
+                if (fillScreen) RendererCommon.ScalingType.SCALE_ASPECT_FILL
+                else RendererCommon.ScalingType.SCALE_ASPECT_FIT
+            )
+            renderer.requestLayout()
+        }
 
         val session = sessions[cameraId] ?: return
         synchronized(session.lock) {
@@ -398,6 +412,8 @@ class WebRtcEngine(private val appContext: Context) {
         val shouldRelease: Boolean
         synchronized(rendererLock) {
             rendererCallbacks.remove(renderer)
+            rendererResolutionCallbacks.remove(renderer)
+            rendererFillModes.remove(renderer)
             rendererCameras.remove(renderer)
             shouldRelease = initializedRenderers.remove(renderer)
         }

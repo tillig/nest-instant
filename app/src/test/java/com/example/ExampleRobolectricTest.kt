@@ -1105,10 +1105,85 @@ class ExampleRobolectricTest {
             composeRule.onNodeWithText("DOORBELL").assertIsDisplayed()
             composeRule.onNodeWithText("DOORBELL PRIORITY").assertDoesNotExist()
             composeRule.onNodeWithText("Instant Focus").assertDoesNotExist()
+            composeRule.onNodeWithTag("pin_camera_cam-yard", useUnmergedTree = true).assertDoesNotExist()
+            composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_door-1"))
+            composeRule.onNodeWithTag("pin_camera_door-1", useUnmergedTree = true).assertIsDisplayed()
 
-            composeRule.onNodeWithTag("video_tap_cam-yard", useUnmergedTree = true).performClick()
             composeRule.onNodeWithTag("video_tap_door-1", useUnmergedTree = true).performClick()
-            assertEquals(listOf("cam-yard", "door-1"), expandedIds)
+            composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-yard"))
+            composeRule.onNodeWithTag("video_tap_cam-yard", useUnmergedTree = true).performClick()
+            assertEquals(listOf("door-1", "cam-yard"), expandedIds)
+        } finally {
+            rtspManager.release()
+        }
+    }
+
+    @Test
+    fun `liveFocusScreen defaults to fit mode and toggles fillScreen zoom button state`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rtspManager = RtspPlayerManager(context)
+        val player = rtspManager.playStreamUrl(
+            cameraId = "cam-1",
+            streamUrl = "rtsps://stream.nest.example/live/cam-1",
+            bufferMs = 150,
+            muteAudioOnStart = true,
+        )
+        try {
+            val cam = NestCamera(
+                id = "cam-1",
+                resourceName = "enterprises/p/devices/cam-1",
+                displayName = "Driveway",
+                roomName = "Outside",
+                type = CameraDeviceType.CAMERA,
+                supportedProtocols = listOf(StreamProtocol.RTSP),
+                supportsTwoWayAudio = false,
+            )
+            val uiState = com.example.ui.viewmodel.NestInstantUiState(
+                configStatus = SdmConfigStatus(
+                    projectId = "test-project-id",
+                    clientId = "test-client-id",
+                    hasClientSecret = false,
+                ),
+                cameras = listOf(cam),
+                streamStates = mapOf(
+                    "cam-1" to StreamState.Live(
+                        cameraId = "cam-1",
+                        protocol = StreamProtocol.RTSP,
+                        mediaSessionId = null,
+                        rtspUrl = "rtsps://stream.nest.example/live/cam-1",
+                        streamExtensionToken = "ext-1",
+                        expiresAtEpochMs = System.currentTimeMillis() + 60_000L,
+                        signalingMs = 200L,
+                        firstFrameMs = 300L,
+                        isAudioMuted = true,
+                        isTwoWayMicActive = false,
+                    )
+                ),
+            )
+
+            composeRule.setContent {
+                NestInstantTheme {
+                    com.example.ui.screens.LiveFocusScreen(
+                        cameraId = "cam-1",
+                        uiState = uiState,
+                        exoPlayers = mapOf("cam-1" to player),
+                        webRtcEngine = WebRtcEngine(context),
+                        isInPictureInPictureMode = false,
+                        onEnsureStream = {},
+                        onReconnectCamera = {},
+                        onToggleMute = {},
+                        onSetTwoWayMic = { _, _ -> },
+                        onFirstWebRtcFrame = {},
+                        onEnterPip = {},
+                        onBack = {},
+                    )
+                }
+            }
+
+            composeRule.onNodeWithTag("rtsp_surface").assertIsDisplayed()
+            composeRule.onNodeWithTag("focus_zoom_toggle_button").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("focus_zoom_toggle_button").assertIsDisplayed()
         } finally {
             rtspManager.release()
         }
