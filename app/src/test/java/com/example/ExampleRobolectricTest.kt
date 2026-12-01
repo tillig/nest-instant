@@ -1228,7 +1228,14 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("rtsp_buffer_400").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(listOf(400), selectedBuffers)
         composeRule.onNodeWithTag("open_system_notification_settings_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("test_doorbell_notification_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Notification Settings").assertIsDisplayed()
+        composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("test_pubsub_button").assertDoesNotExist()
+        composeRule.onNodeWithText("Device Access Project").assertDoesNotExist()
+        composeRule.onNodeWithText("Token Auto-Refresh Window").assertDoesNotExist()
+        composeRule.onNodeWithTag("sign_out_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Log out").assertIsDisplayed()
+        composeRule.onNodeWithText("Disconnect Nest Account").assertDoesNotExist()
     }
 
     @Test
@@ -2051,16 +2058,15 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `settingsScreen renders PubSub subscription configuration and test controls`() {
+    fun `settingsScreen renders clean doorbell alert toggle and fallback subscription input when unconfigured`() {
         val uiState = com.example.ui.viewmodel.NestInstantUiState(
             configStatus = SdmConfigStatus(
                 projectId = "test-project-id",
                 clientId = "test-client-id",
                 hasClientSecret = false,
             ),
-            pubSubStatusMessage = "Connected to Pub/Sub · Pulled 0 pending message(s).",
         )
-        var tested = false
+        var savedPath = ""
 
         composeRule.setContent {
             NestInstantTheme {
@@ -2070,7 +2076,7 @@ class ExampleRobolectricTest {
                     onMuteOnStartChanged = {},
                     onRtspBufferChanged = {},
                     onShowStreamingDiagnosticsChanged = {},
-                    onTestPubSubConnection = { tested = true },
+                    onPubSubSubscriptionChanged = { savedPath = it },
                     onSignOut = {},
                     onBack = {},
                 )
@@ -2078,10 +2084,12 @@ class ExampleRobolectricTest {
         }
 
         composeRule.onNodeWithTag("pubsub_subscription_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("save_pubsub_subscription_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("switch_pubsub_monitor").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("pubsub_status_text").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("test_pubsub_button").performScrollTo().performClick()
-        assertTrue(tested)
+        composeRule.onNodeWithTag("test_pubsub_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("pubsub_status_text").assertDoesNotExist()
+        assertEquals("", savedPath)
     }
 
     @Test
@@ -2199,7 +2207,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `settingsScreen hides manual PubSub input when configured via build secret`() {
+    fun `settingsScreen hides manual PubSub input and debug rows when configured via build secret`() {
         val uiState = com.example.ui.viewmodel.NestInstantUiState(
             configStatus = SdmConfigStatus(
                 projectId = "test-project-id",
@@ -2209,7 +2217,7 @@ class ExampleRobolectricTest {
             ),
             pubSubStatusMessage = "Listening for live Pub/Sub doorbell events",
         )
-        var tested = false
+        var toggled = false
 
         composeRule.setContent {
             NestInstantTheme {
@@ -2219,7 +2227,7 @@ class ExampleRobolectricTest {
                     onMuteOnStartChanged = {},
                     onRtspBufferChanged = {},
                     onShowStreamingDiagnosticsChanged = {},
-                    onTestPubSubConnection = { tested = true },
+                    onPubSubMonitorEnabledChanged = { toggled = it },
                     onSignOut = {},
                     onBack = {},
                 )
@@ -2227,11 +2235,11 @@ class ExampleRobolectricTest {
         }
 
         composeRule.onNodeWithTag("pubsub_subscription_input").assertDoesNotExist()
-        composeRule.onNodeWithTag("pubsub_build_configured_row").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Configured via build secret").assertIsDisplayed()
-        composeRule.onNodeWithTag("switch_pubsub_monitor").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("test_pubsub_button").performScrollTo().performClick()
-        assertTrue(tested)
+        composeRule.onNodeWithTag("pubsub_build_configured_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("test_pubsub_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("switch_pubsub_monitor").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(toggled)
     }
 
     private class FakeSdmApiService : SdmApiService {

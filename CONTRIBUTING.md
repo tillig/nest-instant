@@ -126,7 +126,7 @@ Because NestInstant pulls directly from the Android device using the signed-in u
 3. Enter the Google account email(s) of your app user(s) (the same accounts added to OAuth Test Users).
 4. Assign the role **Pub/Sub Subscriber** (`roles/pubsub.subscriber`).
    - This grants `pubsub.subscriptions.consume` (pull and acknowledge) with least privilege.
-   - *Note: If an account lacks `roles/pubsub.subscriber`, **Test Pub/Sub Connection** in the app returns HTTP `403`.*
+   - *Note: If an account lacks `roles/pubsub.subscriber`, Pub/Sub alert polling returns HTTP `403`.*
 
 ### 6.3 Activate the Nest Event Stream (First-Run Gotcha)
 

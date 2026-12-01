@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -31,7 +32,6 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -61,16 +61,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
-import com.example.data.model.CameraDeviceType
 import com.example.notifications.DoorbellNotificationHelper
 import com.example.ui.viewmodel.NestInstantUiState
-import java.text.DateFormat
-import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,7 +80,6 @@ fun SettingsScreen(
     onShowStreamingDiagnosticsChanged: (Boolean) -> Unit,
     onPubSubSubscriptionChanged: (String) -> Unit = {},
     onPubSubMonitorEnabledChanged: (Boolean) -> Unit = {},
-    onTestPubSubConnection: () -> Unit = {},
     onSignOut: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -94,17 +91,11 @@ fun SettingsScreen(
     var notificationsEnabled by remember {
         mutableStateOf(DoorbellNotificationHelper.areNotificationsEnabled(context))
     }
-    var testAlertFeedback by remember { mutableStateOf<String?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
         notificationsEnabled = DoorbellNotificationHelper.areNotificationsEnabled(context)
-        testAlertFeedback = if (notificationsEnabled) {
-            "Notifications enabled for Doorbell Rings."
-        } else {
-            "Permission denied. Use System notification settings below to enable alerts."
-        }
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -280,7 +271,7 @@ fun SettingsScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("enable_notifications_button"),
                             ) {
                                 Icon(
@@ -288,7 +279,11 @@ fun SettingsScreen(
                                     contentDescription = null,
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Enable Doorbell Notifications")
+                                Text(
+                                    text = "Enable Doorbell Notifications",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
 
@@ -302,7 +297,7 @@ fun SettingsScreen(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_system_notification_settings_button"),
                         ) {
                             Icon(
@@ -310,93 +305,18 @@ fun SettingsScreen(
                                 contentDescription = null,
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Configure Phone Notification Settings")
-                        }
-
-                        FilledTonalButton(
-                            onClick = {
-                                if (!DoorbellNotificationHelper.areNotificationsEnabled(context) &&
-                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    !DoorbellNotificationHelper.hasNotificationPermission(context)
-                                ) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    val doorbellName = uiState.cameras
-                                        .firstOrNull { it.type == CameraDeviceType.DOORBELL }
-                                        ?.displayName
-                                        ?: "Front Doorbell"
-                                    val posted = DoorbellNotificationHelper.showDoorbellRingNotification(
-                                        context = context,
-                                        cameraName = doorbellName,
-                                        isTest = true,
-                                    )
-                                    testAlertFeedback = if (posted) {
-                                        "Test doorbell alert sent to notification shade."
-                                    } else {
-                                        "Notifications are blocked in Android system settings."
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("test_doorbell_notification_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsActive,
-                                contentDescription = null,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Send Test Doorbell Alert")
-                        }
-
-                        testAlertFeedback?.let { msg ->
                             Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                text = "Notification Settings",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
-                        val buildPubSubSub = uiState.configStatus.configuredPubSubSubscription
-                        val isConfiguredViaBuild = buildPubSubSub.isNotBlank() &&
-                            uiState.preferences.pubSubSubscription.isBlank()
-
-                        if (isConfiguredViaBuild) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("pubsub_build_configured_row"),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                DiagnosticRow(
-                                    label = "Pub/Sub Subscription",
-                                    value = "Configured via build secret",
-                                )
-                                FilledTonalButton(
-                                    onClick = onTestPubSubConnection,
-                                    enabled = !uiState.isTestingPubSub,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("test_pubsub_button"),
-                                ) {
-                                    if (uiState.isTestingPubSub) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier
-                                                .height(18.dp)
-                                                .width(18.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    } else {
-                                        Text("Test Pub/Sub Connection")
-                                    }
-                                }
-                            }
-
+                        val hasPubSubConfig = uiState.effectivePubSubSubscription.isNotBlank()
+                        if (hasPubSubConfig) {
                             ToggleSettingRow(
-                                title = "Live Pub/Sub listener (while open)",
-                                subtitle = "Long-polls your Google Cloud Pub/Sub subscription for doorbell rings and attaches snapshot thumbnails when supported.",
+                                title = "Doorbell ring alerts",
+                                subtitle = "Show doorbell ring notifications while the app is open.",
                                 checked = uiState.preferences.pubSubMonitorEnabled,
                                 onCheckedChange = onPubSubMonitorEnabledChanged,
                                 testTag = "switch_pubsub_monitor",
@@ -410,7 +330,7 @@ fun SettingsScreen(
                             OutlinedTextField(
                                 value = subscriptionDraft,
                                 onValueChange = { subscriptionDraft = it },
-                                label = { Text("Google Cloud Pub/Sub Subscription") },
+                                label = { Text("Doorbell Alert Subscription") },
                                 placeholder = { Text("projects/your-project/subscriptions/your-sub") },
                                 singleLine = true,
                                 modifier = Modifier
@@ -418,50 +338,20 @@ fun SettingsScreen(
                                     .testTag("pubsub_subscription_input"),
                             )
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            OutlinedButton(
+                                onClick = { onPubSubSubscriptionChanged(subscriptionDraft) },
+                                enabled = hasUnsavedPubSubChanges || subscriptionDraft.isNotBlank(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("save_pubsub_subscription_button"),
                             ) {
-                                OutlinedButton(
-                                    onClick = { onPubSubSubscriptionChanged(subscriptionDraft) },
-                                    enabled = hasUnsavedPubSubChanges || subscriptionDraft.isNotBlank(),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("save_pubsub_subscription_button"),
-                                ) {
-                                    Text("Save Path")
-                                }
-
-                                FilledTonalButton(
-                                    onClick = {
-                                        if (hasUnsavedPubSubChanges) {
-                                            onPubSubSubscriptionChanged(subscriptionDraft)
-                                        }
-                                        onTestPubSubConnection()
-                                    },
-                                    enabled = !uiState.isTestingPubSub,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("test_pubsub_button"),
-                                ) {
-                                    if (uiState.isTestingPubSub) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier
-                                                .height(18.dp)
-                                                .width(18.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    } else {
-                                        Text("Test Pub/Sub")
-                                    }
-                                }
+                                Text("Save Alert Subscription")
                             }
 
                             ToggleSettingRow(
-                                title = "Live Pub/Sub listener (while open)",
-                                subtitle = "Long-polls your Google Cloud Pub/Sub subscription for doorbell rings and attaches snapshot thumbnails when supported.",
+                                title = "Doorbell ring alerts",
+                                subtitle = "Show doorbell ring notifications while the app is open.",
                                 checked = uiState.preferences.pubSubMonitorEnabled,
                                 onCheckedChange = { enabled ->
                                     if (hasUnsavedPubSubChanges && subscriptionDraft.isNotBlank()) {
@@ -472,25 +362,6 @@ fun SettingsScreen(
                                 testTag = "switch_pubsub_monitor",
                             )
                         }
-
-                        uiState.pubSubStatusMessage?.let { status ->
-                            Text(
-                                text = status,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (status.startsWith("Connected") || status.startsWith("Listening")) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.testTag("pubsub_status_text"),
-                            )
-                        }
-
-                        Text(
-                            text = "How alerts work: NestInstant pulls real doorbell ring events and snapshots (on Nest Hello / RTSP doorbells) from Pub/Sub while the app is open. Set NEST_PUBSUB_SUBSCRIPTION as a build secret in GitHub/.env to preconfigure it without typing it here. Google's Nest SDM API does not include Familiar Face names, and battery/newer WebRTC-only doorbells do not provide snapshot images.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
 
@@ -504,28 +375,13 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "ACCOUNT & PROJECT",
+                            text = "ACCOUNT",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         DiagnosticRow(
                             label = "Google Account",
-                            value = uiState.verifiedAccountEmail ?: "Nest OAuth Session",
-                        )
-                        DiagnosticRow(
-                            label = "Device Access Project",
-                            value = uiState.configStatus.projectId.ifBlank { "Not configured" },
-                        )
-                        DiagnosticRow(
-                            label = "Cached Cameras",
-                            value = "${uiState.cameras.size} device(s)",
-                        )
-                        val expiryText = uiState.tokenExpiresAtEpochMs?.let { ts ->
-                            DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(ts))
-                        } ?: "Pending"
-                        DiagnosticRow(
-                            label = "Token Auto-Refresh Window",
-                            value = expiryText,
+                            value = uiState.verifiedAccountEmail ?: "Signed in with Google",
                         )
                     }
                 }
@@ -563,15 +419,15 @@ fun SettingsScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("sign_out_button"),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Logout,
                         contentDescription = null,
                     )
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                    Text(text = "Disconnect Nest Account")
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = "Log out")
                 }
             }
         }
@@ -580,9 +436,9 @@ fun SettingsScreen(
     if (showSignOutDialog) {
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
-            title = { Text("Disconnect Google Nest?") },
+            title = { Text("Log out?") },
             text = {
-                Text("This clears your encrypted OAuth tokens and cached camera topology from this device.")
+                Text("You'll need to sign back in with your Google account to view your cameras.")
             },
             confirmButton = {
                 TextButton(
@@ -592,7 +448,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier.testTag("confirm_sign_out_button"),
                 ) {
-                    Text("Disconnect", color = MaterialTheme.colorScheme.error)
+                    Text("Log out", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {

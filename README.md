@@ -80,9 +80,8 @@ Tap the **gear icon** in the top-right corner of the dashboard to open **Streami
 - **Mute audio on start**: Starts streams muted so checking a camera doesn't unexpectedly play loud audio or cause mic feedback.
 - **RTSP playback buffer**: Choose between `100 ms` (lowest latency), `150 ms` (balanced), or `400 ms` (extra stability on weaker Wi-Fi) for legacy RTSP cameras.
 - **Doorbell Notifications**:
-  - Tap **Enable Doorbell Notifications** (Android 13+) or **Configure Phone Notification Settings** to open Android's notification channel controls (`Doorbell Rings`) and customize sound, vibration, or lock-screen behavior.
-  - Tap **Send Test Doorbell Alert** to verify your phone shows heads-up notifications properly.
-  - Toggle **Live Pub/Sub listener (while open)** to receive real doorbell ring notifications while the app is open, and use **Test Pub/Sub Connection** to verify connectivity. *(If the build did not preconfigure a Pub/Sub subscription via `NEST_PUBSUB_SUBSCRIPTION`, you can also enter and save a subscription path directly here.)*
+  - Tap **Enable Doorbell Notifications** (Android 13+) or **Notification Settings** to open Android's notification channel controls (`Doorbell Rings`) and customize sound, vibration, or lock-screen behavior.
+  - Toggle **Doorbell ring alerts** to receive live doorbell ring notifications while the app is open. *(If the build did not preconfigure a Pub/Sub subscription via `NEST_PUBSUB_SUBSCRIPTION`, you can enter and save an alert subscription path here.)*
 - **Show streaming diagnostics**: Displays protocol tags (`WebRTC` / `RTSP`) and handshake/first-frame latency metrics on camera cards.
 
 ---

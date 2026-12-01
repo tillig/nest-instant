@@ -71,7 +71,6 @@ class MainActivity : ComponentActivity() {
                     isInPictureInPictureMode = inPipMode,
                     onConnectClick = { viewModel.launchNestConnect(this) },
                     onBrowserDirectClick = { viewModel.launchBrowserDirectConnect(this) },
-                    onAttemptSilentCheck = { viewModel.attemptSilentCredentialCheck(this) },
                     onSignOut = { viewModel.signOut(this) },
                     onEnterPip = { enterVideoPipMode() },
                 )
@@ -138,7 +137,6 @@ private fun NestInstantRoot(
     isInPictureInPictureMode: Boolean,
     onConnectClick: () -> Unit,
     onBrowserDirectClick: () -> Unit,
-    onAttemptSilentCheck: () -> Unit,
     onSignOut: () -> Unit,
     onEnterPip: () -> Unit,
 ) {
@@ -159,11 +157,6 @@ private fun NestInstantRoot(
         }
 
         AuthStatus.SIGNED_OUT, AuthStatus.EXCHANGING_CODE -> {
-            LaunchedEffect(uiState.authStatus, uiState.configStatus.isReadyForOAuth) {
-                if (uiState.authStatus == AuthStatus.SIGNED_OUT && uiState.configStatus.isReadyForOAuth) {
-                    onAttemptSilentCheck()
-                }
-            }
             ConnectScreen(
                 configStatus = uiState.configStatus,
                 authStatus = uiState.authStatus,
@@ -243,7 +236,6 @@ private fun NestInstantRoot(
                         onShowStreamingDiagnosticsChanged = viewModel::updateShowStreamingDiagnostics,
                         onPubSubSubscriptionChanged = viewModel::updatePubSubSubscription,
                         onPubSubMonitorEnabledChanged = viewModel::updatePubSubMonitorEnabled,
-                        onTestPubSubConnection = viewModel::testPubSubConnection,
                         onSignOut = onSignOut,
                         onBack = { navController.popBackStack() },
                     )

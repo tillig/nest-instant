@@ -268,6 +268,12 @@ class NestInstantViewModel(
             val result = oAuthManager.identifyGoogleAccount(activityContext, silentOnly = true)
             if (result is CredentialCheckResult.Verified) {
                 _uiState.update { it.copy(verifiedAccountEmail = result.account.email) }
+                oAuthManager.launchNestPartnerAuth(activityContext, loginHint = result.account.email)
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
+                        }
+                    }
             }
         }
     }

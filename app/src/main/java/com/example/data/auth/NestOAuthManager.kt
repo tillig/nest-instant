@@ -3,7 +3,6 @@ package com.example.data.auth
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.MutableContextWrapper
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
@@ -147,9 +146,8 @@ open class NestOAuthManager(
         }
 
         return try {
-            val mutableContext = MutableContextWrapper(activityContext)
             val result = credentialManager.getCredential(
-                context = mutableContext,
+                context = activityContext,
                 request = request,
             )
             val credential = result.credential
