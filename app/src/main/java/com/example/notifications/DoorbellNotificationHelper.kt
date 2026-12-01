@@ -1,0 +1,133 @@
+package com.example.notifications
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+
+object DoorbellNotificationHelper {
+
+    const val CHANNEL_DOORBELL_RING = "doorbell_ring_alerts"
+    private const val ACTION_INSTANT_DOORBELL = "com.aistudio.nestinstant.ACTION_INSTANT_DOORBELL"
+    private const val NOTIFICATION_ID_DOORBELL = 4101
+
+    fun ensureNotificationChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_DOORBELL_RING) != null) return
+
+        val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val channel = NotificationChannel(
+            CHANNEL_DOORBELL_RING,
+            context.getString(R.string.notif_channel_doorbell_name),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(R.string.notif_channel_doorbell_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 250L, 120L, 250L)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            setSound(ringtoneUri, audioAttrs)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun areNotificationsEnabled(context: Context): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ensureNotificationChannels(context)
+            val manager = context.getSystemService(NotificationManager::class.java)
+            val channel = manager?.getNotificationChannel(CHANNEL_DOORBELL_RING)
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun createOpenNotificationSettingsIntent(context: Context): Intent {
+        ensureNotificationChannels(context)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_DOORBELL_RING)
+            }
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        }
+    }
+
+    fun showDoorbellRingNotification(
+        context: Context,
+        cameraName: String,
+        isTest: Boolean = false,
+    ): Boolean {
+        ensureNotificationChannels(context)
+        if (!areNotificationsEnabled(context)) return false
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_INSTANT_DOORBELL
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_DOORBELL,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = if (isTest) "Test: $cameraName" else cameraName
+        val body = if (isTest) {
+            "Test doorbell ring alert · Tap to open live feed"
+        } else {
+            "Someone rang the doorbell · Tap for live video"
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_DOORBELL_RING)
+            .setSmallIcon(R.drawable.ic_doorbell_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_DOORBELL, notification)
+            true
+        }.getOrDefault(false)
+    }
+}

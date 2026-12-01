@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Doorbell
-import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
@@ -265,21 +264,17 @@ private fun PriorityCameraCard(
                     camera = camera,
                     titleStyle = MaterialTheme.typography.titleLarge,
                     subtitle = camera.roomName,
-                    isLive = isLive,
-                    isNegotiating = isNegotiating,
-                    showPinButton = false,
-                    onPinCamera = onPinCamera,
-                    onStartStream = onStartStream,
-                    onExpandFocus = onExpandFocus,
                 )
 
                 if (isLive && activeLive != null) {
                     CameraLiveControlBar(
                         camera = camera,
                         activeLive = activeLive,
+                        showPinButton = false,
                         onToggleMute = onToggleMute,
                         onToggleTwoWayMic = onToggleTwoWayMic,
                         onEnterPip = onEnterPip,
+                        onPinCamera = onPinCamera,
                     )
                 }
             }
@@ -360,22 +355,29 @@ private fun CameraGridItemCard(
                     camera = camera,
                     titleStyle = MaterialTheme.typography.titleMedium,
                     subtitle = subtitle,
-                    isLive = isLive,
-                    isNegotiating = isNegotiating,
-                    showPinButton = true,
-                    onPinCamera = onPinCamera,
-                    onStartStream = onStartStream,
-                    onExpandFocus = onExpandFocus,
                 )
 
                 if (isLive && activeLive != null) {
                     CameraLiveControlBar(
                         camera = camera,
                         activeLive = activeLive,
+                        showPinButton = true,
                         onToggleMute = onToggleMute,
                         onToggleTwoWayMic = onToggleTwoWayMic,
                         onEnterPip = onEnterPip,
+                        onPinCamera = onPinCamera,
                     )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PinCameraButton(
+                            cameraId = camera.id,
+                            onPinCamera = onPinCamera,
+                        )
+                    }
                 }
             }
         }
@@ -469,74 +471,31 @@ private fun CameraCardHeaderRow(
     camera: NestCamera,
     titleStyle: androidx.compose.ui.text.TextStyle,
     subtitle: String,
-    isLive: Boolean,
-    isNegotiating: Boolean,
-    showPinButton: Boolean,
-    onPinCamera: () -> Unit,
-    onStartStream: () -> Unit,
-    onExpandFocus: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = camera.displayName,
+            style = titleStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
-                text = camera.displayName,
-                style = titleStyle,
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                camera.batteryPercent?.let { percent ->
-                    BatteryBadgePill(
-                        cameraId = camera.id,
-                        batteryPercent = percent,
-                        isCharging = camera.isBatteryCharging,
-                    )
-                }
-            }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (showPinButton) {
-                IconButton(
-                    onClick = onPinCamera,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("pin_camera_${camera.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = stringResource(R.string.cd_pin_doorbell),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            FilledTonalIconButton(
-                onClick = {
-                    if (!isLive && !isNegotiating) onStartStream()
-                    onExpandFocus()
-                },
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("expand_camera_${camera.id}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Fullscreen,
-                    contentDescription = stringResource(R.string.cd_fullscreen),
+            camera.batteryPercent?.let { percent ->
+                BatteryBadgePill(
+                    cameraId = camera.id,
+                    batteryPercent = percent,
+                    isCharging = camera.isBatteryCharging,
                 )
             }
         }
@@ -547,9 +506,11 @@ private fun CameraCardHeaderRow(
 private fun CameraLiveControlBar(
     camera: NestCamera,
     activeLive: StreamState.Live,
+    showPinButton: Boolean,
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
     onEnterPip: () -> Unit,
+    onPinCamera: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -606,6 +567,32 @@ private fun CameraLiveControlBar(
                 contentDescription = stringResource(R.string.cd_pip),
             )
         }
+
+        if (showPinButton) {
+            Spacer(modifier = Modifier.weight(1f))
+            PinCameraButton(
+                cameraId = camera.id,
+                onPinCamera = onPinCamera,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PinCameraButton(
+    cameraId: String,
+    onPinCamera: () -> Unit,
+) {
+    FilledTonalIconButton(
+        onClick = onPinCamera,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("pin_camera_$cameraId"),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PushPin,
+            contentDescription = stringResource(R.string.cd_pin_doorbell),
+        )
     }
 }
 

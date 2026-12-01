@@ -209,6 +209,7 @@ private fun NestInstantRoot(
                                 launchSingleTop = true
                             }
                         },
+                        onNotificationPromptShown = viewModel::markNotificationPromptShown,
                     )
                 }
 

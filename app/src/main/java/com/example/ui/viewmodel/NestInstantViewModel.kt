@@ -64,6 +64,7 @@ class NestInstantViewModel(
     private val prefsStore: TokenAndPrefsStore,
     val webRtcEngine: WebRtcEngine,
     val rtspPlayerManager: RtspPlayerManager,
+    private val streamFirstFrameTimeoutMs: Long = DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -75,6 +76,7 @@ class NestInstantViewModel(
     val activeExoPlayers: StateFlow<Map<String, ExoPlayer>> = _activeExoPlayers.asStateFlow()
 
     private val streamJobs = ConcurrentHashMap<String, Job>()
+    private val startupTimeoutJobs = ConcurrentHashMap<String, Job>()
     private val extendJobs = ConcurrentHashMap<String, Job>()
     private val cameraMutexes = ConcurrentHashMap<String, Mutex>()
     private val activeSessionTokens = ConcurrentHashMap<String, Long>()
@@ -343,15 +345,27 @@ class NestInstantViewModel(
                         )
                     }
                     val state = _uiState.value
-                    if (isAppInForeground &&
-                        list.isNotEmpty() &&
-                        !autoConnectAttempted &&
-                        state.streamStates.isEmpty()
-                    ) {
-                        val onlineCameras = list.filter { !it.isOffline }
-                        if (onlineCameras.isNotEmpty()) {
-                            autoConnectAttempted = true
-                            startAllOnlineStreams(onlineCameras)
+                    if (isAppInForeground && list.isNotEmpty()) {
+                        if (!autoConnectAttempted && state.streamStates.isEmpty()) {
+                            val onlineCameras = list.filter { !it.isOffline }
+                            if (onlineCameras.isNotEmpty()) {
+                                autoConnectAttempted = true
+                                startAllOnlineStreams(onlineCameras)
+                            }
+                        } else if (!silent) {
+                            // User manually pulled to refresh: recover any stalled, errored, or unstarted online feeds
+                            val stuckCameras = list.filter { cam ->
+                                if (cam.isOffline) return@filter false
+                                when (val st = state.streamStateFor(cam.id)) {
+                                    is StreamState.Idle,
+                                    is StreamState.Error,
+                                    is StreamState.Negotiating -> true
+                                    is StreamState.Live -> st.firstFrameMs == null
+                                }
+                            }
+                            if (stuckCameras.isNotEmpty()) {
+                                startAllOnlineStreams(stuckCameras, forceRestart = true)
+                            }
                         }
                     }
                 }
@@ -444,12 +458,13 @@ class NestInstantViewModel(
 
         val muteOnStart = muteOverride ?: prefs.muteOnStart
         val previousJob = streamJobs[camera.id]
+        previousJob?.cancel()
         val job = viewModelScope.launch {
+            if (previousJob != null && previousJob !== coroutineContext[Job]) {
+                previousJob.join()
+            }
             val mutex = cameraMutexes.getOrPut(camera.id) { Mutex() }
             mutex.withLock {
-                if (previousJob != null && previousJob !== coroutineContext[Job]) {
-                    previousJob.cancelAndJoin()
-                }
                 if (!silentRetry) {
                     retryCounts[camera.id] = 0
                 }
@@ -464,6 +479,12 @@ class NestInstantViewModel(
                         protocol = protocol,
                         startedAtElapsedMs = startElapsed,
                     ),
+                )
+                scheduleStartupWatchdog(
+                    camera = camera,
+                    attemptStartElapsed = startElapsed,
+                    includeLocalMic = includeLocalMic,
+                    muteOverride = muteOnStart,
                 )
 
                 if (protocol == StreamProtocol.WEB_RTC) {
@@ -484,6 +505,58 @@ class NestInstantViewModel(
             }
         }
         streamJobs[camera.id] = job
+    }
+
+    private fun scheduleStartupWatchdog(
+        camera: NestCamera,
+        attemptStartElapsed: Long,
+        includeLocalMic: Boolean,
+        muteOverride: Boolean,
+    ) {
+        startupTimeoutJobs.remove(camera.id)?.cancel()
+        if (streamFirstFrameTimeoutMs <= 0L) return
+
+        val watchdogJob = viewModelScope.launch {
+            delay(streamFirstFrameTimeoutMs)
+            if (!isAppInForeground) return@launch
+
+            val currentState = _uiState.value.streamStateFor(camera.id)
+            val stillWaitingForVideo =
+                (currentState is StreamState.Negotiating && currentState.startedAtElapsedMs == attemptStartElapsed) ||
+                    (currentState is StreamState.Live &&
+                        currentState.firstFrameMs == null &&
+                        startTimestamps[camera.id] == attemptStartElapsed)
+            if (!stillWaitingForVideo) return@launch
+
+            val currentRetry = retryCounts.getOrDefault(camera.id, 0)
+            if (currentRetry < MAX_STREAM_AUTO_RETRIES) {
+                retryCounts[camera.id] = currentRetry + 1
+                startStream(
+                    camera = camera,
+                    includeLocalMic = includeLocalMic,
+                    forceRestart = true,
+                    silentRetry = true,
+                    muteOverride = muteOverride,
+                )
+            } else {
+                startupTimeoutJobs.remove(camera.id, coroutineContext[Job])
+                val stalledJob = streamJobs.remove(camera.id)
+                stalledJob?.cancel()
+                stalledJob?.join()
+                val mutex = cameraMutexes.getOrPut(camera.id) { Mutex() }
+                mutex.withLock {
+                    teardownCameraInternal(camera.id)
+                    updateCameraStreamState(
+                        camera.id,
+                        StreamState.Error(
+                            cameraId = camera.id,
+                            message = "Video took longer than 5s to load. Tap Reconnect or pull to refresh.",
+                        ),
+                    )
+                }
+            }
+        }
+        startupTimeoutJobs[camera.id] = watchdogJob
     }
 
     private suspend fun startWebRtcStreamInternal(
@@ -586,7 +659,7 @@ class NestInstantViewModel(
         }
 
         val currentRetry = retryCounts.getOrDefault(camera.id, 0)
-        if (currentRetry < MAX_ICE_AUTO_RETRIES) {
+        if (currentRetry < MAX_STREAM_AUTO_RETRIES) {
             val nextRetry = currentRetry + 1
             retryCounts[camera.id] = nextRetry
             val previousState = _uiState.value.streamStateFor(camera.id)
@@ -606,7 +679,7 @@ class NestInstantViewModel(
             val previousJob = streamJobs[camera.id]
             streamJobs[camera.id] = viewModelScope.launch {
                 previousJob?.cancelAndJoin()
-                delay(if (nextRetry == 1) 500L else 1500L)
+                delay(if (nextRetry == 1) 300L else 800L)
                 if (isAppInForeground) {
                     startStream(
                         camera = camera,
@@ -618,6 +691,7 @@ class NestInstantViewModel(
                 }
             }
         } else {
+            startupTimeoutJobs.remove(camera.id)?.cancel()
             webRtcEngine.closeSessionIfMatch(camera.id, sessionToken)
             updateCameraStreamState(
                 camera.id,
@@ -704,6 +778,7 @@ class NestInstantViewModel(
     }
 
     fun onFirstVideoFrameRendered(cameraId: String, explicitStartElapsed: Long? = null) {
+        startupTimeoutJobs.remove(cameraId)?.cancel()
         retryCounts[cameraId] = 0
         val now = SystemClock.elapsedRealtime()
         val current = _uiState.value.streamStateFor(cameraId)
@@ -816,10 +891,11 @@ class NestInstantViewModel(
 
     fun stopStream(cameraId: String) {
         val previousJob = streamJobs.remove(cameraId)
+        previousJob?.cancel()
         viewModelScope.launch {
+            previousJob?.join()
             val mutex = cameraMutexes.getOrPut(cameraId) { Mutex() }
             mutex.withLock {
-                previousJob?.cancelAndJoin()
                 teardownCameraInternal(cameraId)
                 updateCameraStreamState(cameraId, StreamState.Idle)
             }
@@ -837,6 +913,8 @@ class NestInstantViewModel(
     }
 
     private fun teardownAllStreamsForSleep() {
+        startupTimeoutJobs.values.forEach { it.cancel() }
+        startupTimeoutJobs.clear()
         streamJobs.values.forEach { it.cancel() }
         streamJobs.clear()
         extendJobs.values.forEach { it.cancel() }
@@ -857,6 +935,8 @@ class NestInstantViewModel(
     }
 
     private fun teardownAllCamerasInternal() {
+        startupTimeoutJobs.values.forEach { it.cancel() }
+        startupTimeoutJobs.clear()
         extendJobs.values.forEach { it.cancel() }
         extendJobs.clear()
         activeSessionTokens.clear()
@@ -872,6 +952,7 @@ class NestInstantViewModel(
     }
 
     private fun teardownCameraInternal(cameraId: String) {
+        startupTimeoutJobs.remove(cameraId)?.cancel()
         extendJobs.remove(cameraId)?.cancel()
         activeSessionTokens.remove(cameraId)
         val previous = _uiState.value.streamStates[cameraId]
@@ -932,9 +1013,15 @@ class NestInstantViewModel(
         viewModelScope.launch { prefsStore.updateShowStreamingDiagnostics(enabled) }
     }
 
+    fun markNotificationPromptShown() {
+        viewModelScope.launch { prefsStore.markNotificationPromptShown() }
+    }
+
     fun signOut(context: Context) {
         val jobEntries = streamJobs.entries.toList()
         streamJobs.clear()
+        startupTimeoutJobs.values.forEach { it.cancel() }
+        startupTimeoutJobs.clear()
         pausedCameraIdsForSleep = emptySet()
         viewModelScope.launch {
             jobEntries.forEach { (_, job) -> job.cancelAndJoin() }
@@ -956,6 +1043,7 @@ class NestInstantViewModel(
     }
 
     override fun onCleared() {
+        startupTimeoutJobs.values.forEach { it.cancel() }
         extendJobs.values.forEach { it.cancel() }
         streamJobs.values.forEach { it.cancel() }
         webRtcEngine.closeAllSessions()
@@ -977,6 +1065,7 @@ class NestInstantViewModel(
     }
 
     companion object {
-        private const val MAX_ICE_AUTO_RETRIES = 2
+        private const val DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS = 5_000L
+        private const val MAX_STREAM_AUTO_RETRIES = 2
     }
 }

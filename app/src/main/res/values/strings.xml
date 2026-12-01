@@ -15,4 +15,6 @@
     <string name="cd_snapshot_hero">Modern architectural porch with smart doorbell</string>
     <string name="cd_standby_viewfinder">Camera standby viewfinder</string>
     <string name="cd_reconnect">Reconnect live stream</string>
+    <string name="notif_channel_doorbell_name">Doorbell Rings</string>
+    <string name="notif_channel_doorbell_desc">High-priority alerts when someone rings your Nest Doorbell</string>
 </resources>

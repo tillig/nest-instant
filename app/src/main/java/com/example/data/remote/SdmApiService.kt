@@ -62,13 +62,14 @@ object NetworkModule {
             .build()
     }
 
-    // Tuned for instant handshake: persistent HTTP/2 connection pool + tight connect/read timeouts
+    // Tuned for instant handshake: fail fast on hung sockets so 5s stream watchdog can retry immediately
     val okHttpClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
             .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
 
         if (BuildConfig.DEBUG) {

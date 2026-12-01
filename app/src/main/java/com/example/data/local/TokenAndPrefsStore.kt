@@ -32,6 +32,7 @@ open class TokenAndPrefsStore(private val context: Context) {
         val RTSP_BUFFER_MS = intPreferencesKey("rtsp_buffer_ms")
         val PINNED_CAMERA_ID = stringPreferencesKey("pinned_camera_id")
         val SHOW_STREAMING_DIAGNOSTICS = booleanPreferencesKey("show_streaming_diagnostics")
+        val NOTIFICATION_PROMPT_SHOWN = booleanPreferencesKey("notification_prompt_shown")
     }
 
     open val preferencesFlow: Flow<AppPreferences> = context.nestInstantDataStore.data.map { prefs ->
@@ -41,6 +42,7 @@ open class TokenAndPrefsStore(private val context: Context) {
             rtspBufferMs = prefs[Keys.RTSP_BUFFER_MS] ?: 150,
             pinnedCameraId = prefs[Keys.PINNED_CAMERA_ID]?.takeIf { it.isNotBlank() },
             showStreamingDiagnostics = prefs[Keys.SHOW_STREAMING_DIAGNOSTICS] ?: false,
+            notificationPromptShown = prefs[Keys.NOTIFICATION_PROMPT_SHOWN] ?: false,
         )
     }
 
@@ -146,5 +148,9 @@ open class TokenAndPrefsStore(private val context: Context) {
 
     suspend fun updateShowStreamingDiagnostics(enabled: Boolean) {
         context.nestInstantDataStore.edit { it[Keys.SHOW_STREAMING_DIAGNOSTICS] = enabled }
+    }
+
+    suspend fun markNotificationPromptShown() {
+        context.nestInstantDataStore.edit { it[Keys.NOTIFICATION_PROMPT_SHOWN] = true }
     }
 }

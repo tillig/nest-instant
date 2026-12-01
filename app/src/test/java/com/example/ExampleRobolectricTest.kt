@@ -1101,9 +1101,11 @@ class ExampleRobolectricTest {
             composeRule.onNodeWithText("DOORBELL PRIORITY").assertDoesNotExist()
             composeRule.onNodeWithText("Instant Focus").assertDoesNotExist()
             composeRule.onNodeWithTag("pin_camera_cam-yard", useUnmergedTree = true).assertDoesNotExist()
+            composeRule.onNodeWithTag("expand_camera_cam-yard", useUnmergedTree = true).assertDoesNotExist()
             composeRule.onNodeWithTag("stop_stream_button_cam-yard", useUnmergedTree = true).assertDoesNotExist()
             composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_door-1"))
             composeRule.onNodeWithTag("pin_camera_door-1", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("expand_camera_door-1", useUnmergedTree = true).assertDoesNotExist()
             composeRule.onNodeWithTag("stop_stream_button_door-1", useUnmergedTree = true).assertDoesNotExist()
 
             composeRule.onNodeWithTag("video_tap_door-1", useUnmergedTree = true).performClick()
@@ -1217,6 +1219,154 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("rtsp_buffer_150").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("rtsp_buffer_400").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(listOf(400), selectedBuffers)
+        composeRule.onNodeWithTag("open_system_notification_settings_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("test_doorbell_notification_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `doorbellNotificationHelper registers high importance doorbell channel`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.notifications.DoorbellNotificationHelper.ensureNotificationChannels(context)
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val channel = manager.getNotificationChannel(
+            com.example.notifications.DoorbellNotificationHelper.CHANNEL_DOORBELL_RING
+        )
+        assertTrue(channel != null)
+        assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH, channel?.importance)
+        val settingsIntent = com.example.notifications.DoorbellNotificationHelper
+            .createOpenNotificationSettingsIntent(context)
+        assertEquals(
+            com.example.notifications.DoorbellNotificationHelper.CHANNEL_DOORBELL_RING,
+            settingsIntent.getStringExtra(android.provider.Settings.EXTRA_CHANNEL_ID),
+        )
+    }
+
+    @Test
+    fun `viewModel auto-retries stalled stream after timeout and surfaces error if still frozen`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val sessionFlow = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(
+            AuthSession(
+                accessToken = "tok-watchdog",
+                refreshToken = "ref-watchdog",
+                expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
+                accountEmail = "resident@example.com",
+            )
+        )
+        val emailFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>("resident@example.com")
+        val prefsStore = object : TokenAndPrefsStore(context) {
+            override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
+            override val verifiedAccountEmailFlow: kotlinx.coroutines.flow.Flow<String?> = emailFlow
+        }
+        val createdPlayers = mutableListOf<androidx.media3.exoplayer.ExoPlayer>()
+        val rtspManager = object : RtspPlayerManager(context) {
+            override fun playStreamUrl(
+                cameraId: String,
+                streamUrl: String,
+                bufferMs: Int,
+                muteAudioOnStart: Boolean,
+                onFirstFrameRendered: () -> Unit,
+                onStreamError: (String) -> Unit,
+            ): androidx.media3.exoplayer.ExoPlayer {
+                // Intentionally never invoke onFirstFrameRendered to simulate a frozen camera stream
+                return androidx.media3.exoplayer.ExoPlayer.Builder(context).build().also {
+                    createdPlayers.add(it)
+                }
+            }
+
+            override fun release() {
+                createdPlayers.forEach { runCatching { it.release() } }
+                createdPlayers.clear()
+                super.release()
+            }
+        }
+        val webRtcEngine = WebRtcEngine(context)
+        try {
+            prefsStore.updatePreferWebRtc(false)
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
+                    projectId = "test-project-id",
+                    clientId = "test-client-id",
+                    hasClientSecret = false,
+                )
+
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok-watchdog")
+            }
+
+            var generateCalls = 0
+            val stalledApi = object : SdmApiService {
+                override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse =
+                    SdmDevicesResponse(
+                        devices = listOf(
+                            SdmDeviceDto(
+                                name = "enterprises/test-project-id/devices/door-1",
+                                type = "sdm.devices.types.DOORBELL",
+                                traits = mapOf(
+                                    "sdm.devices.traits.Info" to mapOf("customName" to "Front Door"),
+                                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                                    "sdm.devices.traits.Connectivity" to mapOf("status" to "ONLINE"),
+                                ),
+                            )
+                        )
+                    )
+
+                override suspend fun executeCommand(
+                    bearerToken: String,
+                    projectId: String,
+                    deviceId: String,
+                    body: ExecuteCommandRequest,
+                ): ExecuteCommandResponse {
+                    if (body.command.endsWith("GenerateRtspStream")) {
+                        generateCalls++
+                        return ExecuteCommandResponse(
+                            results = mapOf(
+                                "streamUrls" to mapOf("rtspUrl" to "rtsps://stream.nest.example/live/$deviceId"),
+                                "streamExtensionToken" to "ext-$deviceId",
+                                "expiresAt" to "2026-11-30T23:59:00.000Z",
+                            )
+                        )
+                    }
+                    return ExecuteCommandResponse()
+                }
+            }
+
+            val repo = NestCameraRepository(
+                sdmApi = stalledApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+
+            val vm = com.example.ui.viewmodel.NestInstantViewModel(
+                oAuthManager = oauthManager,
+                cameraRepository = repo,
+                prefsStore = prefsStore,
+                webRtcEngine = webRtcEngine,
+                rtspPlayerManager = rtspManager,
+                streamFirstFrameTimeoutMs = 120L,
+            )
+
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(30))
+                if (vm.uiState.value.streamStateFor("door-1") is StreamState.Error) {
+                    break
+                }
+                Thread.sleep(10)
+            }
+
+            val finalState = vm.uiState.value.streamStateFor("door-1")
+            assertTrue("Expected StreamState.Error after watchdog retries, got $finalState", finalState is StreamState.Error)
+            assertTrue((finalState as StreamState.Error).message.contains("5s"))
+            assertEquals(3, generateCalls)
+        } finally {
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
     }
 
     @Test

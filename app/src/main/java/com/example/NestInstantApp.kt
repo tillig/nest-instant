@@ -24,6 +24,7 @@ class NestInstantApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.notifications.DoorbellNotificationHelper.ensureNotificationChannels(this)
         prefsStore = TokenAndPrefsStore(this)
         oAuthManager = NestOAuthManager(prefsStore, NetworkModule.oAuthApi)
         val db = NestInstantDatabase.getInstance(this)

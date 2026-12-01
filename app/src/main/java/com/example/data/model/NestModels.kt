@@ -85,6 +85,7 @@ data class AppPreferences(
     val rtspBufferMs: Int = 150,
     val pinnedCameraId: String? = null,
     val showStreamingDiagnostics: Boolean = false,
+    val notificationPromptShown: Boolean = false,
 )
 
 data class SdmConfigStatus(
