@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,10 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -61,6 +60,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -164,6 +164,7 @@ fun CameraGrid(
                             onToggleMute = { onToggleMute(primaryCamera.id) },
                             onToggleTwoWayMic = { active -> onToggleTwoWayMic(primaryCamera.id, active) },
                             onFirstWebRtcFrame = onFirstWebRtcFrame,
+                            onPinCamera = { onPinCamera(primaryCamera.id) },
                             onEnterPip = onEnterPip,
                             onExpandFocus = { onExpandFocus(primaryCamera) },
                         )
@@ -195,7 +196,8 @@ fun CameraGrid(
                             onToggleMute = { onToggleMute(camera.id) },
                             onToggleTwoWayMic = { active -> onToggleTwoWayMic(camera.id, active) },
                             onFirstWebRtcFrame = onFirstWebRtcFrame,
-                            onPinAsDoorbell = { onPinCamera(camera.id) },
+                            onPinCamera = { onPinCamera(camera.id) },
+                            onEnterPip = onEnterPip,
                             onExpandFocus = { onExpandFocus(camera) },
                         )
                     }
@@ -217,6 +219,7 @@ private fun PriorityCameraCard(
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
+    onPinCamera: () -> Unit,
     onEnterPip: () -> Unit,
     onExpandFocus: () -> Unit,
 ) {
@@ -225,7 +228,9 @@ private fun PriorityCameraCard(
     val activeLive = streamState as? StreamState.Live
 
     ElevatedCard(
-        onClick = { if (!isLive && !isNegotiating) onStartStream() },
+        onClick = {
+            if (isLive || isNegotiating) onExpandFocus() else onStartStream()
+        },
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surface,
@@ -239,183 +244,48 @@ private fun PriorityCameraCard(
             .testTag("camera_card_${camera.id}"),
     ) {
         Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)),
-            ) {
-                LiveVideoSurface(
-                    camera = camera,
-                    streamState = streamState,
-                    webRtcEngine = webRtcEngine,
-                    exoPlayer = exoPlayer,
-                    onFirstWebRtcFrame = onFirstWebRtcFrame,
-                    onRetryStream = onStartStream,
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                        .align(Alignment.TopCenter),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DeviceBadgePill(
-                        isDoorbell = camera.type == CameraDeviceType.DOORBELL || camera.isPinnedDoorbell,
-                        label = if (camera.type == CameraDeviceType.DOORBELL || camera.isPinnedDoorbell) {
-                            "DOORBELL PRIORITY"
-                        } else {
-                            "PRIMARY FEED"
-                        },
-                    )
-                    if (camera.isOffline && !isLive) {
-                        OfflineBadgePill(cameraId = camera.id)
-                    } else {
-                        ProtocolLatencyBadge(
-                            camera = camera,
-                            isLive = isLive,
-                            isNegotiating = isNegotiating,
-                            activeLive = activeLive,
-                            showStreamingDiagnostics = showStreamingDiagnostics,
-                        )
-                    }
-                }
-            }
+            CameraVideoViewport(
+                camera = camera,
+                streamState = streamState,
+                exoPlayer = exoPlayer,
+                webRtcEngine = webRtcEngine,
+                isLive = isLive,
+                isNegotiating = isNegotiating,
+                activeLive = activeLive,
+                showStreamingDiagnostics = showStreamingDiagnostics,
+                cornerRadius = 22.dp,
+                badgePadding = 12.dp,
+                onFirstWebRtcFrame = onFirstWebRtcFrame,
+                onStartStream = onStartStream,
+                onExpandFocus = onExpandFocus,
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = camera.displayName,
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = camera.roomName,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            camera.batteryPercent?.let { percent ->
-                                BatteryBadgePill(
-                                    cameraId = camera.id,
-                                    batteryPercent = percent,
-                                    isCharging = camera.isBatteryCharging,
-                                )
-                            }
-                        }
-                    }
+                CameraCardHeaderRow(
+                    camera = camera,
+                    titleStyle = MaterialTheme.typography.titleLarge,
+                    subtitle = camera.roomName,
+                    isLive = isLive,
+                    isNegotiating = isNegotiating,
+                    onPinCamera = onPinCamera,
+                    onStartStream = onStartStream,
+                    onExpandFocus = onExpandFocus,
+                )
 
-                    if (isLive) {
-                        FilledTonalIconButton(
-                            onClick = onStopStream,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("stop_stream_button_${camera.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "Stop stream",
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilledTonalIconButton(
-                        onClick = onToggleMute,
-                        enabled = isLive,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("mute_toggle_button_${camera.id}"),
-                    ) {
-                        Icon(
-                            imageVector = if (activeLive?.isAudioMuted != false) {
-                                Icons.AutoMirrored.Rounded.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Rounded.VolumeUp
-                            },
-                            contentDescription = stringResource(R.string.cd_mute_audio),
-                        )
-                    }
-
-                    if (camera.supportsTwoWayAudio && activeLive?.protocol == StreamProtocol.WEB_RTC) {
-                        val micOn = activeLive.isTwoWayMicActive
-                        FilledTonalIconButton(
-                            onClick = { onToggleTwoWayMic(micOn) },
-                            colors = if (micOn) {
-                                IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = MaterialTheme.colorScheme.onSecondary,
-                                )
-                            } else {
-                                IconButtonDefaults.filledTonalIconButtonColors()
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("two_way_mic_button_${camera.id}"),
-                        ) {
-                            Icon(
-                                imageVector = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                                contentDescription = stringResource(R.string.cd_two_way_talk),
-                            )
-                        }
-                    }
-
-                    if (isLive) {
-                        FilledTonalIconButton(
-                            onClick = onEnterPip,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("pip_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PictureInPictureAlt,
-                                contentDescription = stringResource(R.string.cd_pip),
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    Button(
-                        onClick = {
-                            if (!isLive && !isNegotiating) onStartStream()
-                            onExpandFocus()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("instant_focus_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Fullscreen,
-                            contentDescription = stringResource(R.string.cd_fullscreen),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Instant Focus")
-                    }
+                if (isLive && activeLive != null) {
+                    CameraLiveControlBar(
+                        camera = camera,
+                        activeLive = activeLive,
+                        onToggleMute = onToggleMute,
+                        onToggleTwoWayMic = onToggleTwoWayMic,
+                        onEnterPip = onEnterPip,
+                        onStopStream = onStopStream,
+                    )
                 }
             }
         }
@@ -434,7 +304,8 @@ private fun CameraGridItemCard(
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
-    onPinAsDoorbell: () -> Unit,
+    onPinCamera: () -> Unit,
+    onEnterPip: () -> Unit,
     onExpandFocus: () -> Unit,
 ) {
     val isLive = streamState is StreamState.Live && streamState.cameraId == camera.id
@@ -442,7 +313,9 @@ private fun CameraGridItemCard(
     val activeLive = streamState as? StreamState.Live
 
     Card(
-        onClick = { if (!isLive && !isNegotiating) onStartStream() },
+        onClick = {
+            if (isLive || isNegotiating) onExpandFocus() else onStartStream()
+        },
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
@@ -461,47 +334,21 @@ private fun CameraGridItemCard(
             .testTag("camera_card_${camera.id}"),
     ) {
         Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
-            ) {
-                LiveVideoSurface(
-                    camera = camera,
-                    streamState = streamState,
-                    webRtcEngine = webRtcEngine,
-                    exoPlayer = exoPlayer,
-                    onFirstWebRtcFrame = onFirstWebRtcFrame,
-                    onRetryStream = onStartStream,
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp)
-                        .align(Alignment.TopCenter),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DeviceBadgePill(
-                        isDoorbell = camera.type == CameraDeviceType.DOORBELL,
-                        label = if (camera.type == CameraDeviceType.DOORBELL) "DOORBELL" else "CAMERA",
-                    )
-                    if (camera.isOffline && !isLive) {
-                        OfflineBadgePill(cameraId = camera.id)
-                    } else {
-                        ProtocolLatencyBadge(
-                            camera = camera,
-                            isLive = isLive,
-                            isNegotiating = isNegotiating,
-                            activeLive = activeLive,
-                            showStreamingDiagnostics = showStreamingDiagnostics,
-                        )
-                    }
-                }
-            }
+            CameraVideoViewport(
+                camera = camera,
+                streamState = streamState,
+                exoPlayer = exoPlayer,
+                webRtcEngine = webRtcEngine,
+                isLive = isLive,
+                isNegotiating = isNegotiating,
+                activeLive = activeLive,
+                showStreamingDiagnostics = showStreamingDiagnostics,
+                cornerRadius = 18.dp,
+                badgePadding = 10.dp,
+                onFirstWebRtcFrame = onFirstWebRtcFrame,
+                onStartStream = onStartStream,
+                onExpandFocus = onExpandFocus,
+            )
 
             Column(
                 modifier = Modifier
@@ -509,133 +356,281 @@ private fun CameraGridItemCard(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = camera.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val subtitle = if (showStreamingDiagnostics && camera.lastLatencyMs != null) {
-                            "${camera.roomName} · ${camera.lastLatencyMs}ms"
-                        } else {
-                            camera.roomName
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            camera.batteryPercent?.let { percent ->
-                                BatteryBadgePill(
-                                    cameraId = camera.id,
-                                    batteryPercent = percent,
-                                    isCharging = camera.isBatteryCharging,
-                                )
-                            }
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onPinAsDoorbell,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("pin_camera_${camera.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PushPin,
-                                contentDescription = stringResource(R.string.cd_pin_doorbell),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = onExpandFocus,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("expand_camera_${camera.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Fullscreen,
-                                contentDescription = stringResource(R.string.cd_fullscreen),
-                            )
-                        }
-                    }
+                val subtitle = if (showStreamingDiagnostics && camera.lastLatencyMs != null) {
+                    "${camera.roomName} · ${camera.lastLatencyMs}ms"
+                } else {
+                    camera.roomName
                 }
+
+                CameraCardHeaderRow(
+                    camera = camera,
+                    titleStyle = MaterialTheme.typography.titleMedium,
+                    subtitle = subtitle,
+                    isLive = isLive,
+                    isNegotiating = isNegotiating,
+                    onPinCamera = onPinCamera,
+                    onStartStream = onStartStream,
+                    onExpandFocus = onExpandFocus,
+                )
 
                 if (isLive && activeLive != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = onToggleMute,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("mute_toggle_button_${camera.id}"),
-                        ) {
-                            Icon(
-                                imageVector = if (activeLive.isAudioMuted) {
-                                    Icons.AutoMirrored.Rounded.VolumeOff
-                                } else {
-                                    Icons.AutoMirrored.Rounded.VolumeUp
-                                },
-                                contentDescription = stringResource(R.string.cd_mute_audio),
-                            )
-                        }
-
-                        if (camera.supportsTwoWayAudio && activeLive.protocol == StreamProtocol.WEB_RTC) {
-                            val micOn = activeLive.isTwoWayMicActive
-                            FilledTonalIconButton(
-                                onClick = { onToggleTwoWayMic(micOn) },
-                                colors = if (micOn) {
-                                    IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.secondary,
-                                        contentColor = MaterialTheme.colorScheme.onSecondary,
-                                    )
-                                } else {
-                                    IconButtonDefaults.filledTonalIconButtonColors()
-                                },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("two_way_mic_button_${camera.id}"),
-                            ) {
-                                Icon(
-                                    imageVector = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                                    contentDescription = stringResource(R.string.cd_two_way_talk),
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        FilledTonalIconButton(
-                            onClick = onStopStream,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("stop_stream_button_${camera.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "Stop stream",
-                            )
-                        }
-                    }
+                    CameraLiveControlBar(
+                        camera = camera,
+                        activeLive = activeLive,
+                        onToggleMute = onToggleMute,
+                        onToggleTwoWayMic = onToggleTwoWayMic,
+                        onEnterPip = onEnterPip,
+                        onStopStream = onStopStream,
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CameraVideoViewport(
+    camera: NestCamera,
+    streamState: StreamState,
+    exoPlayer: ExoPlayer?,
+    webRtcEngine: WebRtcEngine,
+    isLive: Boolean,
+    isNegotiating: Boolean,
+    activeLive: StreamState.Live?,
+    showStreamingDiagnostics: Boolean,
+    cornerRadius: androidx.compose.ui.unit.Dp,
+    badgePadding: androidx.compose.ui.unit.Dp,
+    onFirstWebRtcFrame: (String) -> Unit,
+    onStartStream: () -> Unit,
+    onExpandFocus: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)),
+    ) {
+        LiveVideoSurface(
+            camera = camera,
+            streamState = streamState,
+            webRtcEngine = webRtcEngine,
+            exoPlayer = exoPlayer,
+            onFirstWebRtcFrame = onFirstWebRtcFrame,
+            onRetryStream = onStartStream,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Overlay tap target above native SurfaceView/PlayerView so clicking live video opens Full Screen
+        if (isLive || isNegotiating) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = stringResource(R.string.cd_fullscreen),
+                        onClick = onExpandFocus,
+                    )
+                    .testTag("video_tap_${camera.id}"),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(badgePadding)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val isActualDoorbell = camera.type == CameraDeviceType.DOORBELL
+            val deviceLabel = when {
+                isActualDoorbell && camera.isPinnedDoorbell -> "PINNED · DOORBELL"
+                camera.isPinnedDoorbell -> "PINNED · CAMERA"
+                isActualDoorbell -> "DOORBELL"
+                else -> "CAMERA"
+            }
+            DeviceBadgePill(
+                isDoorbell = isActualDoorbell,
+                label = deviceLabel,
+                cameraId = camera.id,
+            )
+            if (camera.isOffline && !isLive) {
+                OfflineBadgePill(cameraId = camera.id)
+            } else {
+                ProtocolLatencyBadge(
+                    camera = camera,
+                    isLive = isLive,
+                    isNegotiating = isNegotiating,
+                    activeLive = activeLive,
+                    showStreamingDiagnostics = showStreamingDiagnostics,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraCardHeaderRow(
+    camera: NestCamera,
+    titleStyle: androidx.compose.ui.text.TextStyle,
+    subtitle: String,
+    isLive: Boolean,
+    isNegotiating: Boolean,
+    onPinCamera: () -> Unit,
+    onStartStream: () -> Unit,
+    onExpandFocus: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = camera.displayName,
+                style = titleStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                camera.batteryPercent?.let { percent ->
+                    BatteryBadgePill(
+                        cameraId = camera.id,
+                        batteryPercent = percent,
+                        isCharging = camera.isBatteryCharging,
+                    )
+                }
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onPinCamera,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("pin_camera_${camera.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = if (camera.isPinnedDoorbell) {
+                        stringResource(R.string.cd_unpin_camera)
+                    } else {
+                        stringResource(R.string.cd_pin_doorbell)
+                    },
+                    tint = if (camera.isPinnedDoorbell) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            FilledTonalIconButton(
+                onClick = {
+                    if (!isLive && !isNegotiating) onStartStream()
+                    onExpandFocus()
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("expand_camera_${camera.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Fullscreen,
+                    contentDescription = stringResource(R.string.cd_fullscreen),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraLiveControlBar(
+    camera: NestCamera,
+    activeLive: StreamState.Live,
+    onToggleMute: () -> Unit,
+    onToggleTwoWayMic: (Boolean) -> Unit,
+    onEnterPip: () -> Unit,
+    onStopStream: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilledTonalIconButton(
+            onClick = onToggleMute,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("mute_toggle_button_${camera.id}"),
+        ) {
+            Icon(
+                imageVector = if (activeLive.isAudioMuted) {
+                    Icons.AutoMirrored.Rounded.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Rounded.VolumeUp
+                },
+                contentDescription = stringResource(R.string.cd_mute_audio),
+            )
+        }
+
+        if (camera.supportsTwoWayAudio && activeLive.protocol == StreamProtocol.WEB_RTC) {
+            val micOn = activeLive.isTwoWayMicActive
+            FilledTonalIconButton(
+                onClick = { onToggleTwoWayMic(micOn) },
+                colors = if (micOn) {
+                    IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    )
+                } else {
+                    IconButtonDefaults.filledTonalIconButtonColors()
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("two_way_mic_button_${camera.id}"),
+            ) {
+                Icon(
+                    imageVector = if (micOn) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                    contentDescription = stringResource(R.string.cd_two_way_talk),
+                )
+            }
+        }
+
+        FilledTonalIconButton(
+            onClick = onEnterPip,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("pip_button_${camera.id}"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PictureInPictureAlt,
+                contentDescription = stringResource(R.string.cd_pip),
+            )
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        FilledTonalIconButton(
+            onClick = onStopStream,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("stop_stream_button_${camera.id}"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Stop,
+                contentDescription = "Stop stream",
+            )
         }
     }
 }
@@ -644,10 +639,12 @@ private fun CameraGridItemCard(
 private fun DeviceBadgePill(
     isDoorbell: Boolean,
     label: String,
+    cameraId: String,
 ) {
     Surface(
         color = Color.Black.copy(alpha = 0.68f),
         shape = RoundedCornerShape(999.dp),
+        modifier = Modifier.testTag("device_badge_$cameraId"),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

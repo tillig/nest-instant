@@ -5,11 +5,13 @@
     <string name="cd_back">Navigate back</string>
     <string name="cd_settings">Settings</string>
     <string name="cd_refresh_devices">Refresh cameras</string>
-    <string name="cd_fullscreen">Toggle fullscreen</string>
+    <string name="cd_fullscreen">Open full screen</string>
     <string name="cd_pip">Enter Picture-in-Picture</string>
     <string name="cd_mute_audio">Toggle audio mute</string>
     <string name="cd_two_way_talk">Toggle two-way microphone</string>
-    <string name="cd_pin_doorbell">Pin as priority doorbell</string>
+    <string name="cd_pin_doorbell">Pin camera to top</string>
+    <string name="cd_unpin_camera">Unpin camera from top</string>
+    <string name="cd_zoom_fill">Switch between full picture and zoomed fill</string>
     <string name="cd_snapshot_hero">Modern architectural porch with smart doorbell</string>
     <string name="cd_standby_viewfinder">Camera standby viewfinder</string>
     <string name="cd_reconnect">Reconnect live stream</string>

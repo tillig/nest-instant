@@ -64,6 +64,7 @@ fun LiveVideoSurface(
     onFirstWebRtcFrame: (String) -> Unit,
     onRetryStream: () -> Unit,
     modifier: Modifier = Modifier,
+    fillScreen: Boolean = false,
 ) {
     val isThisCameraNegotiating = streamState is StreamState.Negotiating && streamState.cameraId == camera.id
     val isThisCameraLive = streamState is StreamState.Live && streamState.cameraId == camera.id
@@ -80,12 +81,14 @@ fun LiveVideoSurface(
                         WebRtcSurfaceView(
                             cameraId = camera.id,
                             webRtcEngine = webRtcEngine,
+                            fillScreen = fillScreen,
                             onFirstFrame = { onFirstWebRtcFrame(camera.id) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (streamState.protocol == StreamProtocol.RTSP && exoPlayer != null) {
                         Media3LivePlayerView(
                             exoPlayer = exoPlayer,
+                            fillScreen = fillScreen,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -275,6 +278,7 @@ private fun ConnectingOverlay(label: String) {
 private fun WebRtcSurfaceView(
     cameraId: String,
     webRtcEngine: WebRtcEngine,
+    fillScreen: Boolean,
     onFirstFrame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -286,14 +290,22 @@ private fun WebRtcSurfaceView(
         factory = { ctx ->
             SurfaceViewRenderer(ctx).also { renderer ->
                 rendererHolder[0] = renderer
-                webRtcEngine.attachSurfaceRenderer(cameraId, renderer) {
+                webRtcEngine.attachSurfaceRenderer(
+                    cameraId = cameraId,
+                    renderer = renderer,
+                    fillScreen = fillScreen,
+                ) {
                     latestOnFirstFrame()
                 }
             }
         },
         update = { renderer ->
             rendererHolder[0] = renderer
-            webRtcEngine.attachSurfaceRenderer(cameraId, renderer) {
+            webRtcEngine.attachSurfaceRenderer(
+                cameraId = cameraId,
+                renderer = renderer,
+                fillScreen = fillScreen,
+            ) {
                 latestOnFirstFrame()
             }
         },
@@ -312,6 +324,7 @@ private fun WebRtcSurfaceView(
 fun Media3LivePlayerView(
     exoPlayer: ExoPlayer,
     modifier: Modifier = Modifier,
+    fillScreen: Boolean = false,
 ) {
     val playerViewHolder = androidx.compose.runtime.remember {
         arrayOfNulls<PlayerView>(1)
@@ -322,7 +335,11 @@ fun Media3LivePlayerView(
             PlayerView(ctx).apply {
                 useController = false
                 keepScreenOn = true
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                resizeMode = if (fillScreen) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                 player = exoPlayer
@@ -330,6 +347,14 @@ fun Media3LivePlayerView(
         },
         update = { playerView ->
             playerViewHolder[0] = playerView
+            val targetMode = if (fillScreen) {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            if (playerView.resizeMode != targetMode) {
+                playerView.resizeMode = targetMode
+            }
             if (playerView.player !== exoPlayer) {
                 playerView.player = exoPlayer
             }

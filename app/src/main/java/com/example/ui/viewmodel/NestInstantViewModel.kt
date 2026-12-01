@@ -914,7 +914,8 @@ class NestInstantViewModel(
 
     fun pinDoorbellCamera(cameraId: String) {
         viewModelScope.launch {
-            prefsStore.setPinnedCameraId(cameraId)
+            val currentPinned = _uiState.value.preferences.pinnedCameraId
+            prefsStore.setPinnedCameraId(if (currentPinned == cameraId) null else cameraId)
         }
     }
 

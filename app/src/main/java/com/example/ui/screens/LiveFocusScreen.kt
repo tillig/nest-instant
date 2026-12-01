@@ -32,10 +32,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledIconButton
@@ -90,6 +92,7 @@ fun LiveFocusScreen(
     val context = LocalContext.current
     var selectedCameraId by remember(cameraId) { mutableStateOf(cameraId) }
     var hudVisible by remember { mutableStateOf(true) }
+    var fillScreen by remember { mutableStateOf(false) }
 
     val activeCamera = uiState.cameras.firstOrNull { it.id == selectedCameraId }
         ?: uiState.cameras.firstOrNull()
@@ -129,6 +132,7 @@ fun LiveFocusScreen(
                 streamState = cameraStreamState,
                 webRtcEngine = webRtcEngine,
                 exoPlayer = cameraExoPlayer,
+                fillScreen = fillScreen,
                 onFirstWebRtcFrame = onFirstWebRtcFrame,
                 onRetryStream = { onReconnectCamera(activeCamera) },
                 modifier = Modifier.fillMaxSize(),
@@ -268,7 +272,7 @@ fun LiveFocusScreen(
                             )
                         )
                         .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                        .padding(horizontal = 16.dp, vertical = 20.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -283,7 +287,7 @@ fun LiveFocusScreen(
                             contentColor = Color.White,
                         ),
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(50.dp)
                             .testTag("focus_mute_button"),
                     ) {
                         Icon(
@@ -316,7 +320,7 @@ fun LiveFocusScreen(
                                 contentColor = if (micActive) MaterialTheme.colorScheme.onSecondary else Color.White,
                             ),
                             modifier = Modifier
-                                .size(62.dp)
+                                .size(56.dp)
                                 .testTag("focus_talk_button"),
                         ) {
                             Icon(
@@ -327,13 +331,30 @@ fun LiveFocusScreen(
                     }
 
                     FilledIconButton(
+                        onClick = { fillScreen = !fillScreen },
+                        enabled = isThisLive,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (fillScreen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
+                            contentColor = if (fillScreen) MaterialTheme.colorScheme.onPrimary else Color.White,
+                        ),
+                        modifier = Modifier
+                            .size(50.dp)
+                            .testTag("focus_zoom_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (fillScreen) Icons.Rounded.FitScreen else Icons.Rounded.ZoomOutMap,
+                            contentDescription = stringResource(R.string.cd_zoom_fill),
+                        )
+                    }
+
+                    FilledIconButton(
                         onClick = { activeCamera?.let(onReconnectCamera) },
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = Color.White.copy(alpha = 0.16f),
                             contentColor = Color.White,
                         ),
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(50.dp)
                             .testTag("focus_reconnect_button"),
                     ) {
                         Icon(
@@ -350,7 +371,7 @@ fun LiveFocusScreen(
                             contentColor = Color.White,
                         ),
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(50.dp)
                             .testTag("focus_pip_button"),
                     ) {
                         Icon(

@@ -344,6 +344,7 @@ class WebRtcEngine(private val appContext: Context) {
     fun attachSurfaceRenderer(
         cameraId: String,
         renderer: SurfaceViewRenderer,
+        fillScreen: Boolean = false,
         onFirstFrameRendered: () -> Unit,
     ) {
         val needsInit: Boolean
@@ -365,10 +366,15 @@ class WebRtcEngine(private val appContext: Context) {
                     override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {}
                 },
             )
-            renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
             renderer.setEnableHardwareScaler(true)
             renderer.setZOrderMediaOverlay(false)
         }
+
+        renderer.setScalingType(
+            if (fillScreen) RendererCommon.ScalingType.SCALE_ASPECT_FILL
+            else RendererCommon.ScalingType.SCALE_ASPECT_FIT
+        )
+        renderer.requestLayout()
 
         val session = sessions[cameraId] ?: return
         synchronized(session.lock) {

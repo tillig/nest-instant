@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -1010,6 +1011,106 @@ class ExampleRobolectricTest {
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
+        }
+    }
+
+    @Test
+    fun `cameraGrid shows accurate pinned camera badge and opens fullscreen when live video is tapped`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rtspManager = RtspPlayerManager(context)
+        val player1 = rtspManager.playStreamUrl(
+            cameraId = "cam-yard",
+            streamUrl = "rtsps://stream.nest.example/live/cam-yard",
+            bufferMs = 150,
+            muteAudioOnStart = true,
+        )
+        val player2 = rtspManager.playStreamUrl(
+            cameraId = "door-1",
+            streamUrl = "rtsps://stream.nest.example/live/door-1",
+            bufferMs = 150,
+            muteAudioOnStart = true,
+        )
+        try {
+            val devices = listOf(
+                NestCamera(
+                    id = "cam-yard",
+                    resourceName = "enterprises/p/devices/cam-yard",
+                    displayName = "Backyard Cam",
+                    roomName = "Yard",
+                    type = CameraDeviceType.CAMERA,
+                    supportedProtocols = listOf(StreamProtocol.RTSP),
+                    supportsTwoWayAudio = false,
+                    isPinnedDoorbell = true,
+                ),
+                NestCamera(
+                    id = "door-1",
+                    resourceName = "enterprises/p/devices/door-1",
+                    displayName = "Front Doorbell",
+                    roomName = "Porch",
+                    type = CameraDeviceType.DOORBELL,
+                    supportedProtocols = listOf(StreamProtocol.RTSP),
+                    supportsTwoWayAudio = false,
+                    isPinnedDoorbell = false,
+                ),
+            )
+            val liveStates = mapOf(
+                "cam-yard" to StreamState.Live(
+                    cameraId = "cam-yard",
+                    protocol = StreamProtocol.RTSP,
+                    mediaSessionId = null,
+                    rtspUrl = "rtsps://stream.nest.example/live/cam-yard",
+                    streamExtensionToken = "ext-1",
+                    expiresAtEpochMs = System.currentTimeMillis() + 60_000L,
+                    signalingMs = 200L,
+                    firstFrameMs = 300L,
+                    isAudioMuted = true,
+                    isTwoWayMicActive = false,
+                ),
+                "door-1" to StreamState.Live(
+                    cameraId = "door-1",
+                    protocol = StreamProtocol.RTSP,
+                    mediaSessionId = null,
+                    rtspUrl = "rtsps://stream.nest.example/live/door-1",
+                    streamExtensionToken = "ext-2",
+                    expiresAtEpochMs = System.currentTimeMillis() + 60_000L,
+                    signalingMs = 200L,
+                    firstFrameMs = 300L,
+                    isAudioMuted = true,
+                    isTwoWayMicActive = false,
+                ),
+            )
+            val expandedIds = mutableListOf<String>()
+
+            composeRule.setContent {
+                NestInstantTheme {
+                    CameraGrid(
+                        cameras = devices,
+                        streamStates = liveStates,
+                        exoPlayers = mapOf("cam-yard" to player1, "door-1" to player2),
+                        webRtcEngine = WebRtcEngine(context),
+                        deviceSyncError = null,
+                        onStartStream = {},
+                        onStopStream = {},
+                        onToggleMute = {},
+                        onToggleTwoWayMic = { _, _ -> },
+                        onFirstWebRtcFrame = {},
+                        onPinCamera = {},
+                        onEnterPip = {},
+                        onExpandFocus = { expandedIds.add(it.id) },
+                    )
+                }
+            }
+
+            composeRule.onNodeWithText("PINNED · CAMERA").assertIsDisplayed()
+            composeRule.onNodeWithText("DOORBELL").assertIsDisplayed()
+            composeRule.onNodeWithText("DOORBELL PRIORITY").assertDoesNotExist()
+            composeRule.onNodeWithText("Instant Focus").assertDoesNotExist()
+
+            composeRule.onNodeWithTag("video_tap_cam-yard", useUnmergedTree = true).performClick()
+            composeRule.onNodeWithTag("video_tap_door-1", useUnmergedTree = true).performClick()
+            assertEquals(listOf("cam-yard", "door-1"), expandedIds)
+        } finally {
+            rtspManager.release()
         }
     }
 
