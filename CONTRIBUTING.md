@@ -113,9 +113,12 @@ Google publishes Nest doorbell events to **its own** `sdm-prod` topic (`projects
      projects/sdm-prod/topics/enterprise-<NEST_SDM_PROJECT_ID>
      ```
 4. **Delivery type**: Select **Pull** (the app calls `pubsub.googleapis.com/v1/{subscription}:pull` and `:acknowledge` directly using the user's OAuth token).
-5. **Recommended retention settings**:
-   - Acknowledgement deadline: `20`–`60` seconds.
-   - Message retention duration: `10 minutes` to `1 day` (NestInstant automatically discards chime events older than 2 minutes so stale backlog rings don't spam notifications when opening the app).
+5. **Recommended retention & expiration settings** (prevents message buildup while keeping the subscription alive):
+   - **Message retention duration**: **`10 minutes`** (the Pub/Sub minimum, instead of the 7-day default). Unacknowledged messages expire and are automatically deleted after 10 minutes. *(NestInstant also discards chime events older than 2 minutes and acknowledges all pulled messages while open.)*
+   - **Retain acknowledged messages**: **Unchecked / Off** (deletes messages as soon as the app acknowledges them).
+   - **Enable dead lettering**: **Unchecked / Off** (drops expired messages cleanly instead of forwarding them to a dead-letter topic).
+   - **Expiration period** (for the subscription itself): **`Never expire`** (otherwise Pub/Sub deletes an unused subscription after 31 days without a pull).
+   - **Acknowledgement deadline**: `20`–`60` seconds.
 
 ### 6.2 IAM Configuration for Pub/Sub
 
