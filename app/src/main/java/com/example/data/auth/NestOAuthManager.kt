@@ -56,14 +56,18 @@ open class NestOAuthManager(
     companion object {
         private const val TAG = "NestOAuthManager"
         const val REDIRECT_URI = "com.aistudio.nestinstant.xrtkqz:/oauth2redirect"
-        private const val SDM_SCOPE = "https://www.googleapis.com/auth/sdm.service"
+        const val SDM_SCOPE =
+            "https://www.googleapis.com/auth/sdm.service https://www.googleapis.com/auth/pubsub"
     }
 
     open fun getConfigStatus(): SdmConfigStatus {
+        val normalizedSub = com.example.notifications.NestPubSubEventParser
+            .normalizeSubscriptionPath(BuildConfig.NEST_PUBSUB_SUBSCRIPTION)
         return SdmConfigStatus(
             projectId = BuildConfig.NEST_SDM_PROJECT_ID.trim(),
             clientId = BuildConfig.NEST_OAUTH_CLIENT_ID.trim(),
             hasClientSecret = false,
+            pubSubSubscription = normalizedSub,
         )
     }
 

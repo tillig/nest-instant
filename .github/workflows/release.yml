@@ -60,9 +60,15 @@ jobs:
         env:
           NEST_SDM_PROJECT_ID: ${{ secrets.NEST_SDM_PROJECT_ID }}
           NEST_OAUTH_CLIENT_ID: ${{ secrets.NEST_OAUTH_CLIENT_ID }}
+          NEST_PUBSUB_SUBSCRIPTION: ${{ secrets.NEST_PUBSUB_SUBSCRIPTION }}
         run: |
-          printf 'NEST_SDM_PROJECT_ID=%s\nNEST_OAUTH_CLIENT_ID=%s\n' \
-            "$NEST_SDM_PROJECT_ID" "$NEST_OAUTH_CLIENT_ID" > .env
+          {
+            printf 'NEST_SDM_PROJECT_ID=%s\n' "$NEST_SDM_PROJECT_ID"
+            printf 'NEST_OAUTH_CLIENT_ID=%s\n' "$NEST_OAUTH_CLIENT_ID"
+            if [ -n "$NEST_PUBSUB_SUBSCRIPTION" ]; then
+              printf 'NEST_PUBSUB_SUBSCRIPTION=%s\n' "$NEST_PUBSUB_SUBSCRIPTION"
+            fi
+          } > .env
 
       - name: Decode release signing keystore
         env:

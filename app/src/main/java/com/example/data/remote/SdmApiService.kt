@@ -3,8 +3,11 @@ package com.example.data.remote
 import com.example.BuildConfig
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
@@ -55,6 +58,22 @@ interface SdmApiService {
     ): ExecuteCommandResponse
 }
 
+interface PubSubApiService {
+    @POST("v1/{subscription}:pull")
+    suspend fun pull(
+        @Header("Authorization") bearerToken: String,
+        @Path("subscription", encoded = true) subscriptionPath: String,
+        @Body body: PubSubPullRequest = PubSubPullRequest(),
+    ): PubSubPullResponse
+
+    @POST("v1/{subscription}:acknowledge")
+    suspend fun acknowledge(
+        @Header("Authorization") bearerToken: String,
+        @Path("subscription", encoded = true) subscriptionPath: String,
+        @Body body: PubSubAckRequest,
+    )
+}
+
 object NetworkModule {
     private val moshi: Moshi by lazy {
         Moshi.Builder()
@@ -82,6 +101,13 @@ object NetworkModule {
         builder.build()
     }
 
+    val longPollOkHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .readTimeout(35, TimeUnit.SECONDS)
+            .callTimeout(40, TimeUnit.SECONDS)
+            .build()
+    }
+
     val oAuthApi: GoogleOAuthApiService by lazy {
         Retrofit.Builder()
             .baseUrl("https://www.googleapis.com/")
@@ -99,4 +125,38 @@ object NetworkModule {
             .build()
             .create(SdmApiService::class.java)
     }
+
+    val pubSubApi: PubSubApiService by lazy {
+        Retrofit.Builder()
+            .baseUrl("https://pubsub.googleapis.com/")
+            .client(longPollOkHttpClient)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(PubSubApiService::class.java)
+    }
+
+    suspend fun downloadEventSnapshotBytes(
+        imageUrl: String,
+        basicToken: String,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val sizedUrl = if (imageUrl.contains("width=", ignoreCase = true)) {
+            imageUrl
+        } else if (imageUrl.contains("?")) {
+            "$imageUrl&width=720"
+        } else {
+            "$imageUrl?width=720"
+        }
+        val request = Request.Builder()
+            .url(sizedUrl)
+            .header("Authorization", "Basic $basicToken")
+            .get()
+            .build()
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Snapshot download failed (HTTP ${response.code}).")
+            }
+            response.body?.bytes()
+        }
+    }
 }
+

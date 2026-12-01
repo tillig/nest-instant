@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
@@ -18,9 +19,14 @@ import com.example.data.model.SdmConfigStatus
 import com.example.data.model.StreamProtocol
 import com.example.data.model.StreamState
 import com.example.data.repository.NestCameraRepository
+import com.example.data.repository.SdmRateLimitException
+import com.example.notifications.DoorbellNotificationHelper
+import com.example.notifications.NestPubSubEventParser
 import com.example.streaming.RtspPlayerManager
 import com.example.streaming.WebRtcEngine
+import retrofit2.HttpException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -29,9 +35,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 enum class AuthStatus {
@@ -54,7 +63,14 @@ data class NestInstantUiState(
     val verifiedAccountEmail: String? = null,
     val tokenExpiresAtEpochMs: Long? = null,
     val instantDoorbellPendingCameraId: String? = null,
+    val pubSubStatusMessage: String? = null,
+    val isTestingPubSub: Boolean = false,
 ) {
+    val effectivePubSubSubscription: String
+        get() = preferences.pubSubSubscription
+            .ifBlank { configStatus.configuredPubSubSubscription }
+            .let { NestPubSubEventParser.normalizeSubscriptionPath(it) }
+
     fun streamStateFor(cameraId: String): StreamState = streamStates[cameraId] ?: StreamState.Idle
 }
 
@@ -65,6 +81,10 @@ class NestInstantViewModel(
     val webRtcEngine: WebRtcEngine,
     val rtspPlayerManager: RtspPlayerManager,
     private val streamFirstFrameTimeoutMs: Long = DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS,
+    private val streamStaggerMs: Long = DEFAULT_STREAM_STAGGER_MS,
+    private val rateLimitBaseDelayMs: Long = DEFAULT_RATE_LIMIT_BASE_DELAY_MS,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onDoorbellChimeAlert: (cameraName: String, cameraId: String, snapshot: Bitmap?) -> Unit = { _, _, _ -> },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -77,12 +97,17 @@ class NestInstantViewModel(
 
     private val streamJobs = ConcurrentHashMap<String, Job>()
     private val startupTimeoutJobs = ConcurrentHashMap<String, Job>()
+    private val rateLimitRetryJobs = ConcurrentHashMap<String, Job>()
     private val extendJobs = ConcurrentHashMap<String, Job>()
     private val cameraMutexes = ConcurrentHashMap<String, Mutex>()
     private val activeSessionTokens = ConcurrentHashMap<String, Long>()
     private val retryCounts = ConcurrentHashMap<String, Int>()
+    private val rateLimitRetryCounts = ConcurrentHashMap<String, Int>()
     private val startTimestamps = ConcurrentHashMap<String, Long>()
+    private val seenPubSubEventKeys = LinkedHashSet<String>()
 
+    private var pubSubMonitorJob: Job? = null
+    private var activePubSubSubscriptionKey: String? = null
     private var autoConnectAttempted = false
 
     @Volatile
@@ -125,6 +150,7 @@ class NestInstantViewModel(
                     if (!wasSignedIn) {
                         refreshCameras(silent = false)
                     }
+                    maybeSyncPubSubMonitor()
                 }
             }
         }
@@ -138,6 +164,7 @@ class NestInstantViewModel(
         viewModelScope.launch {
             prefsStore.preferencesFlow.collect { prefs ->
                 _uiState.update { it.copy(preferences = prefs) }
+                maybeSyncPubSubMonitor()
             }
         }
     }
@@ -174,9 +201,12 @@ class NestInstantViewModel(
     fun onAppForegrounded() {
         isAppInForeground = true
         retryCounts.clear()
+        rateLimitRetryCounts.clear()
 
         val state = _uiState.value
         if (state.authStatus != AuthStatus.SIGNED_IN) return
+
+        maybeSyncPubSubMonitor()
 
         val toRestore = pausedCameraIdsForSleep
         pausedCameraIdsForSleep = emptySet()
@@ -210,6 +240,7 @@ class NestInstantViewModel(
     ) {
         if (isChangingConfigurations || isInPipMode) return
         isAppInForeground = false
+        stopPubSubMonitor()
 
         val activeOrErrorIds = _uiState.value.streamStates.entries
             .filter { (_, st) ->
@@ -315,9 +346,10 @@ class NestInstantViewModel(
         }
     }
 
-    fun triggerInstantDoorbellLaunch() {
+    fun triggerInstantDoorbellLaunch(cameraId: String? = null) {
         val state = _uiState.value
-        val doorbell = state.cameras.firstOrNull { it.isPinnedDoorbell }
+        val doorbell = cameraId?.let { target -> state.cameras.firstOrNull { it.id == target } }
+            ?: state.cameras.firstOrNull { it.isPinnedDoorbell }
             ?: state.cameras.firstOrNull()
         if (doorbell != null) {
             _uiState.update { it.copy(instantDoorbellPendingCameraId = doorbell.id) }
@@ -419,13 +451,17 @@ class NestInstantViewModel(
         forceRestart: Boolean = false,
     ) {
         val prefs = _uiState.value.preferences
-        cameras.forEachIndexed { index, camera ->
+        var onlineIndex = 0
+        cameras.forEach { camera ->
             if (!camera.isOffline) {
-                val muteThisCamera = prefs.muteOnStart || index > 0
+                val muteThisCamera = prefs.muteOnStart || onlineIndex > 0
+                val staggerDelayMs = onlineIndex * streamStaggerMs
+                onlineIndex++
                 startStream(
                     camera = camera,
                     forceRestart = forceRestart,
                     muteOverride = muteThisCamera,
+                    initialDelayMs = staggerDelayMs,
                 )
             }
         }
@@ -437,6 +473,7 @@ class NestInstantViewModel(
         forceRestart: Boolean = false,
         silentRetry: Boolean = false,
         muteOverride: Boolean? = null,
+        initialDelayMs: Long = 0L,
     ) {
         val prefs = _uiState.value.preferences
         val protocol = camera.preferredProtocol(prefs.preferWebRtc)
@@ -456,17 +493,36 @@ class NestInstantViewModel(
             return
         }
 
+        rateLimitRetryJobs.remove(camera.id)?.cancel()
         val muteOnStart = muteOverride ?: prefs.muteOnStart
         val previousJob = streamJobs[camera.id]
         previousJob?.cancel()
+
+        val initialElapsed = SystemClock.elapsedRealtime()
+        startTimestamps[camera.id] = initialElapsed
+        updateCameraStreamState(
+            camera.id,
+            StreamState.Negotiating(
+                cameraId = camera.id,
+                protocol = protocol,
+                startedAtElapsedMs = initialElapsed,
+            ),
+        )
+
         val job = viewModelScope.launch {
             if (previousJob != null && previousJob !== coroutineContext[Job]) {
                 previousJob.join()
             }
+            if (initialDelayMs > 0L) {
+                delay(initialDelayMs)
+            }
+            if (!isAppInForeground) return@launch
+
             val mutex = cameraMutexes.getOrPut(camera.id) { Mutex() }
             mutex.withLock {
                 if (!silentRetry) {
                     retryCounts[camera.id] = 0
+                    rateLimitRetryCounts[camera.id] = 0
                 }
                 teardownCameraInternal(camera.id)
 
@@ -573,6 +629,7 @@ class NestInstantViewModel(
                 onIceConnected = { token ->
                     if (activeSessionTokens[camera.id] == token) {
                         retryCounts[camera.id] = 0
+                        rateLimitRetryCounts[camera.id] = 0
                     }
                 },
                 onConnectionFailed = { token, reason ->
@@ -629,18 +686,14 @@ class NestInstantViewModel(
             throw e
         } catch (e: Throwable) {
             webRtcEngine.closeSession(camera.id)
-            if (!isAppInForeground) {
-                pausedCameraIdsForSleep = pausedCameraIdsForSleep + camera.id
-                updateCameraStreamState(camera.id, StreamState.Idle)
-            } else {
-                updateCameraStreamState(
-                    camera.id,
-                    StreamState.Error(
-                        cameraId = camera.id,
-                        message = e.localizedMessage ?: "Unable to connect live stream.",
-                    ),
-                )
-            }
+            handleStreamStartFailure(
+                camera = camera,
+                protocol = StreamProtocol.WEB_RTC,
+                includeLocalMic = includeLocalMic,
+                muteOnStart = muteOnStart,
+                error = e,
+                fallbackMessage = "Unable to connect live stream.",
+            )
         }
     }
 
@@ -762,24 +815,101 @@ class NestInstantViewModel(
         } catch (e: Throwable) {
             rtspPlayerManager.releaseCamera(camera.id)
             _activeExoPlayers.update { it - camera.id }
-            if (!isAppInForeground) {
-                pausedCameraIdsForSleep = pausedCameraIdsForSleep + camera.id
-                updateCameraStreamState(camera.id, StreamState.Idle)
-            } else {
+            handleStreamStartFailure(
+                camera = camera,
+                protocol = StreamProtocol.RTSP,
+                includeLocalMic = false,
+                muteOnStart = muteOnStart,
+                error = e,
+                fallbackMessage = "Failed to connect RTSP feed.",
+            )
+        }
+    }
+
+    private fun handleStreamStartFailure(
+        camera: NestCamera,
+        protocol: StreamProtocol,
+        includeLocalMic: Boolean,
+        muteOnStart: Boolean,
+        error: Throwable,
+        fallbackMessage: String,
+    ) {
+        if (!isAppInForeground) {
+            pausedCameraIdsForSleep = pausedCameraIdsForSleep + camera.id
+            updateCameraStreamState(camera.id, StreamState.Idle)
+            return
+        }
+
+        val httpException = error as? HttpException ?: error.cause as? HttpException
+        val httpCode = httpException?.code()
+        val isRateLimited = error is SdmRateLimitException || httpCode == 429
+        val isTransientServerError = httpCode in listOf(500, 502, 503, 504) ||
+            error is java.net.SocketTimeoutException ||
+            error is java.io.InterruptedIOException
+
+        if (isRateLimited || isTransientServerError) {
+            val attempt = rateLimitRetryCounts.getOrDefault(camera.id, 0)
+            if (attempt < MAX_RATE_LIMIT_RETRIES) {
+                rateLimitRetryCounts[camera.id] = attempt + 1
+                startupTimeoutJobs.remove(camera.id)?.cancel()
+
+                val baseBackoffMs = rateLimitBaseDelayMs * (1L shl attempt)
+                val headerRetryMs = (error as? SdmRateLimitException)?.retryAfterMs
+                val jitterMs = if (rateLimitBaseDelayMs >= 500L) {
+                    (kotlin.math.abs(camera.id.hashCode()) % 4) * 150L
+                } else {
+                    0L
+                }
+                val delayMs = maxOf(baseBackoffMs, headerRetryMs ?: 0L) + jitterMs
+
+                val startedAt = SystemClock.elapsedRealtime()
+                startTimestamps[camera.id] = startedAt
                 updateCameraStreamState(
                     camera.id,
-                    StreamState.Error(
+                    StreamState.Negotiating(
                         cameraId = camera.id,
-                        message = e.localizedMessage ?: "Failed to connect RTSP feed.",
+                        protocol = protocol,
+                        startedAtElapsedMs = startedAt,
                     ),
                 )
+
+                rateLimitRetryJobs.remove(camera.id)?.cancel()
+                val retryJob = viewModelScope.launch {
+                    delay(delayMs)
+                    rateLimitRetryJobs.remove(camera.id, coroutineContext[Job])
+                    if (isAppInForeground) {
+                        startStream(
+                            camera = camera,
+                            includeLocalMic = includeLocalMic,
+                            forceRestart = true,
+                            silentRetry = true,
+                            muteOverride = muteOnStart,
+                        )
+                    }
+                }
+                rateLimitRetryJobs[camera.id] = retryJob
+                return
             }
         }
+
+        val finalMessage = if (isRateLimited) {
+            "Nest API rate limit reached (HTTP 429). Tap Reconnect in a few seconds."
+        } else {
+            error.localizedMessage ?: fallbackMessage
+        }
+        updateCameraStreamState(
+            camera.id,
+            StreamState.Error(
+                cameraId = camera.id,
+                message = finalMessage,
+            ),
+        )
     }
 
     fun onFirstVideoFrameRendered(cameraId: String, explicitStartElapsed: Long? = null) {
         startupTimeoutJobs.remove(cameraId)?.cancel()
         retryCounts[cameraId] = 0
+        rateLimitRetryCounts[cameraId] = 0
         val now = SystemClock.elapsedRealtime()
         val current = _uiState.value.streamStateFor(cameraId)
         if (current is StreamState.Live && current.firstFrameMs == null) {
@@ -890,6 +1020,7 @@ class NestInstantViewModel(
     }
 
     fun stopStream(cameraId: String) {
+        rateLimitRetryJobs.remove(cameraId)?.cancel()
         val previousJob = streamJobs.remove(cameraId)
         previousJob?.cancel()
         viewModelScope.launch {
@@ -903,6 +1034,8 @@ class NestInstantViewModel(
     }
 
     fun stopAllStreams() {
+        rateLimitRetryJobs.values.forEach { it.cancel() }
+        rateLimitRetryJobs.clear()
         val jobEntries = streamJobs.entries.toList()
         streamJobs.clear()
         viewModelScope.launch {
@@ -913,6 +1046,8 @@ class NestInstantViewModel(
     }
 
     private fun teardownAllStreamsForSleep() {
+        rateLimitRetryJobs.values.forEach { it.cancel() }
+        rateLimitRetryJobs.clear()
         startupTimeoutJobs.values.forEach { it.cancel() }
         startupTimeoutJobs.clear()
         streamJobs.values.forEach { it.cancel() }
@@ -935,6 +1070,8 @@ class NestInstantViewModel(
     }
 
     private fun teardownAllCamerasInternal() {
+        rateLimitRetryJobs.values.forEach { it.cancel() }
+        rateLimitRetryJobs.clear()
         startupTimeoutJobs.values.forEach { it.cancel() }
         startupTimeoutJobs.clear()
         extendJobs.values.forEach { it.cancel() }
@@ -952,6 +1089,7 @@ class NestInstantViewModel(
     }
 
     private fun teardownCameraInternal(cameraId: String) {
+        rateLimitRetryJobs.remove(cameraId)?.cancel()
         startupTimeoutJobs.remove(cameraId)?.cancel()
         extendJobs.remove(cameraId)?.cancel()
         activeSessionTokens.remove(cameraId)
@@ -1017,7 +1155,187 @@ class NestInstantViewModel(
         viewModelScope.launch { prefsStore.markNotificationPromptShown() }
     }
 
+    fun updatePubSubSubscription(subscription: String) {
+        val normalized = NestPubSubEventParser.normalizeSubscriptionPath(subscription)
+        viewModelScope.launch {
+            prefsStore.updatePubSubSubscription(normalized)
+            _uiState.update { it.copy(pubSubStatusMessage = null) }
+        }
+    }
+
+    fun updatePubSubMonitorEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.updatePubSubMonitorEnabled(enabled)
+            if (!enabled) {
+                stopPubSubMonitor()
+                _uiState.update { it.copy(pubSubStatusMessage = "Live Pub/Sub alerts paused.") }
+            }
+        }
+    }
+
+    fun testPubSubConnection() {
+        val sub = _uiState.value.effectivePubSubSubscription
+        if (!NestPubSubEventParser.isValidSubscriptionPath(sub)) {
+            _uiState.update {
+                it.copy(
+                    pubSubStatusMessage = "Configure NEST_PUBSUB_SUBSCRIPTION or enter a subscription like projects/<project-id>/subscriptions/<sub-name>."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTestingPubSub = true,
+                    pubSubStatusMessage = "Testing Google Cloud Pub/Sub connection…",
+                )
+            }
+            val result = withContext(ioDispatcher) {
+                cameraRepository.pullPubSubMessages(subscriptionPath = sub, returnImmediately = true)
+            }
+            result.onSuccess { messages ->
+                if (messages.isNotEmpty()) {
+                    val ackIds = messages.mapNotNull { it.ackId?.takeIf(String::isNotBlank) }
+                    withContext(ioDispatcher) {
+                        cameraRepository.acknowledgePubSubMessages(sub, ackIds)
+                    }
+                    messages.forEach { processPubSubMessage(it) }
+                }
+                _uiState.update {
+                    it.copy(
+                        isTestingPubSub = false,
+                        pubSubStatusMessage = "Connected to Pub/Sub · Pulled ${messages.size} pending message(s).",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTestingPubSub = false,
+                        pubSubStatusMessage = mapPubSubErrorMessage(err),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun maybeSyncPubSubMonitor() {
+        val state = _uiState.value
+        val normalizedSub = state.effectivePubSubSubscription
+        val shouldRun = isAppInForeground &&
+            state.authStatus == AuthStatus.SIGNED_IN &&
+            state.preferences.pubSubMonitorEnabled &&
+            NestPubSubEventParser.isValidSubscriptionPath(normalizedSub)
+
+        if (!shouldRun) {
+            stopPubSubMonitor()
+            if (state.authStatus == AuthStatus.SIGNED_IN &&
+                state.preferences.pubSubMonitorEnabled &&
+                normalizedSub.isBlank()
+            ) {
+                _uiState.update {
+                    it.copy(
+                        pubSubStatusMessage = "Configure NEST_PUBSUB_SUBSCRIPTION or enter a Pub/Sub subscription path to start listening."
+                    )
+                }
+            }
+            return
+        }
+
+        if (pubSubMonitorJob?.isActive == true && activePubSubSubscriptionKey == normalizedSub) {
+            return
+        }
+
+        stopPubSubMonitor()
+        activePubSubSubscriptionKey = normalizedSub
+        pubSubMonitorJob = viewModelScope.launch(ioDispatcher) {
+            _uiState.update { it.copy(pubSubStatusMessage = "Listening for live Pub/Sub doorbell events") }
+            while (isActive && isAppInForeground &&
+                _uiState.value.authStatus == AuthStatus.SIGNED_IN &&
+                _uiState.value.preferences.pubSubMonitorEnabled
+            ) {
+                val pullResult = cameraRepository.pullPubSubMessages(
+                    subscriptionPath = normalizedSub,
+                    returnImmediately = false,
+                )
+                if (!isActive || !isAppInForeground) break
+
+                pullResult.onSuccess { messages ->
+                    if (_uiState.value.pubSubStatusMessage?.contains("Listening") != true) {
+                        _uiState.update { it.copy(pubSubStatusMessage = "Listening for live Pub/Sub doorbell events") }
+                    }
+                    if (messages.isNotEmpty()) {
+                        val ackIds = messages.mapNotNull { it.ackId?.takeIf(String::isNotBlank) }
+                        cameraRepository.acknowledgePubSubMessages(normalizedSub, ackIds)
+                        messages.forEach { processPubSubMessage(it) }
+                    }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(pubSubStatusMessage = mapPubSubErrorMessage(err)) }
+                    val code = (err as? HttpException ?: err.cause as? HttpException)?.code()
+                    delay(if (code == 401 || code == 403 || code == 404) 10_000L else 4_000L)
+                }
+            }
+        }
+    }
+
+    private suspend fun processPubSubMessage(msg: com.example.data.remote.PubSubReceivedMessageDto) {
+        val chime = NestPubSubEventParser.parseDoorbellChime(msg) ?: return
+        if (!chime.isFreshEvent()) return
+        val isNew = synchronized(seenPubSubEventKeys) {
+            if (!seenPubSubEventKeys.add(chime.dedupKey)) {
+                false
+            } else {
+                while (seenPubSubEventKeys.size > 100) {
+                    val first = seenPubSubEventKeys.iterator().next()
+                    seenPubSubEventKeys.remove(first)
+                }
+                true
+            }
+        }
+        if (!isNew) return
+
+        val camera = _uiState.value.cameras.firstOrNull { it.id == chime.deviceId }
+        val cameraName = camera?.displayName ?: "Doorbell"
+        val shouldTrySnapshot = chime.eventId != null && (
+            camera == null ||
+                camera.supportsEventImage ||
+                camera.supportedProtocols.contains(StreamProtocol.RTSP)
+            )
+        val snapshot: Bitmap? = if (shouldTrySnapshot && chime.eventId != null) {
+            withTimeoutOrNull(4_000L) {
+                cameraRepository.fetchDoorbellEventSnapshot(
+                    deviceId = chime.deviceId,
+                    eventId = chime.eventId,
+                ).getOrNull()
+            }
+        } else {
+            null
+        }
+
+        withContext(Dispatchers.Main.immediate) {
+            onDoorbellChimeAlert(cameraName, chime.deviceId, snapshot)
+        }
+    }
+
+    private fun mapPubSubErrorMessage(error: Throwable): String {
+        val httpCode = (error as? HttpException ?: error.cause as? HttpException)?.code()
+        return when (httpCode) {
+            401, 403 -> "Pub/Sub permission missing or denied (HTTP $httpCode). Disconnect and reconnect your Nest account once to grant Pub/Sub access, and ensure your Google account has Pub/Sub Subscriber role."
+            404 -> "Pub/Sub subscription not found (HTTP 404). Check projects/<project>/subscriptions/<name>."
+            else -> error.localizedMessage ?: "Failed to pull Pub/Sub alerts."
+        }
+    }
+
+    private fun stopPubSubMonitor() {
+        pubSubMonitorJob?.cancel()
+        pubSubMonitorJob = null
+        activePubSubSubscriptionKey = null
+    }
+
     fun signOut(context: Context) {
+        stopPubSubMonitor()
+        rateLimitRetryJobs.values.forEach { it.cancel() }
+        rateLimitRetryJobs.clear()
+        rateLimitRetryCounts.clear()
         val jobEntries = streamJobs.entries.toList()
         streamJobs.clear()
         startupTimeoutJobs.values.forEach { it.cancel() }
@@ -1037,12 +1355,15 @@ class NestInstantViewModel(
                     verifiedAccountEmail = null,
                     tokenExpiresAtEpochMs = null,
                     authError = null,
+                    pubSubStatusMessage = null,
                 )
             }
         }
     }
 
     override fun onCleared() {
+        stopPubSubMonitor()
+        rateLimitRetryJobs.values.forEach { it.cancel() }
         startupTimeoutJobs.values.forEach { it.cancel() }
         extendJobs.values.forEach { it.cancel() }
         streamJobs.values.forEach { it.cancel() }
@@ -1060,12 +1381,24 @@ class NestInstantViewModel(
                 prefsStore = app.prefsStore,
                 webRtcEngine = app.webRtcEngine,
                 rtspPlayerManager = app.rtspPlayerManager,
+                onDoorbellChimeAlert = { cameraName, cameraId, snapshot ->
+                    DoorbellNotificationHelper.showDoorbellRingNotification(
+                        context = app,
+                        cameraName = cameraName,
+                        cameraId = cameraId,
+                        snapshotBitmap = snapshot,
+                    )
+                },
             ) as T
         }
     }
 
     companion object {
         private const val DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS = 5_000L
+        private const val DEFAULT_STREAM_STAGGER_MS = 250L
+        private const val DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 1_500L
         private const val MAX_STREAM_AUTO_RETRIES = 2
+        private const val MAX_RATE_LIMIT_RETRIES = 3
     }
 }
+

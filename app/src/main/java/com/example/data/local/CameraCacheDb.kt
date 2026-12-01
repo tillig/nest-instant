@@ -29,6 +29,7 @@ data class CachedCameraEntity(
     val batteryPercent: Int? = null,
     val isBatteryCharging: Boolean = false,
     val isOffline: Boolean = false,
+    val supportsEventImage: Boolean = false,
 ) {
     fun toDomain(pinnedCameraId: String?): NestCamera {
         val protocols = supportedProtocolsCsv
@@ -52,6 +53,7 @@ data class CachedCameraEntity(
             batteryPercent = batteryPercent,
             isBatteryCharging = isBatteryCharging,
             isOffline = isOffline,
+            supportsEventImage = supportsEventImage,
         )
     }
 
@@ -70,6 +72,7 @@ data class CachedCameraEntity(
                 batteryPercent = camera.batteryPercent,
                 isBatteryCharging = camera.isBatteryCharging,
                 isOffline = camera.isOffline,
+                supportsEventImage = camera.supportsEventImage,
             )
         }
     }
@@ -93,7 +96,7 @@ interface CachedCameraDao {
     suspend fun clearAll()
 }
 
-@Database(entities = [CachedCameraEntity::class], version = 3, exportSchema = false)
+@Database(entities = [CachedCameraEntity::class], version = 4, exportSchema = false)
 abstract class NestInstantDatabase : RoomDatabase() {
     abstract fun cachedCameraDao(): CachedCameraDao
 
@@ -111,6 +114,12 @@ abstract class NestInstantDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_cameras ADD COLUMN supportsEventImage INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: NestInstantDatabase? = null
 
@@ -121,7 +130,7 @@ abstract class NestInstantDatabase : RoomDatabase() {
                     NestInstantDatabase::class.java,
                     "nestinstant_cache.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

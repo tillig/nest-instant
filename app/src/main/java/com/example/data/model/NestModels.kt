@@ -24,6 +24,7 @@ data class NestCamera(
     val batteryPercent: Int? = null,
     val isBatteryCharging: Boolean = false,
     val isOffline: Boolean = false,
+    val supportsEventImage: Boolean = false,
 ) {
     fun preferredProtocol(preferWebRtc: Boolean): StreamProtocol {
         return when {
@@ -86,12 +87,15 @@ data class AppPreferences(
     val pinnedCameraId: String? = null,
     val showStreamingDiagnostics: Boolean = false,
     val notificationPromptShown: Boolean = false,
+    val pubSubSubscription: String = "",
+    val pubSubMonitorEnabled: Boolean = false,
 )
 
 data class SdmConfigStatus(
     val projectId: String,
     val clientId: String,
     val hasClientSecret: Boolean,
+    val pubSubSubscription: String = "",
 ) {
     val isProjectIdConfigured: Boolean
         get() = projectId.isNotBlank() && projectId != "YOUR_DEVICE_ACCESS_PROJECT_ID"
@@ -99,6 +103,15 @@ data class SdmConfigStatus(
     val isClientIdConfigured: Boolean
         get() = clientId.isNotBlank() && clientId != "YOUR_GOOGLE_OAUTH_CLIENT_ID"
 
+    val configuredPubSubSubscription: String
+        get() = pubSubSubscription.trim()
+            .takeIf { it.isNotBlank() && it != "YOUR_PUBSUB_SUBSCRIPTION" }
+            .orEmpty()
+
+    val isPubSubConfigured: Boolean
+        get() = configuredPubSubSubscription.isNotBlank()
+
     val isReadyForOAuth: Boolean
         get() = isProjectIdConfigured && isClientIdConfigured
 }
+

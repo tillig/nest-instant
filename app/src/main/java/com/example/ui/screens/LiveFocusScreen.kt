@@ -93,6 +93,7 @@ fun LiveFocusScreen(
     var selectedCameraId by remember(cameraId) { mutableStateOf(cameraId) }
     var hudVisible by remember { mutableStateOf(true) }
     var fillScreen by remember { mutableStateOf(false) }
+    var canPanVideo by remember { mutableStateOf(false) }
 
     val activeCamera = uiState.cameras.firstOrNull { it.id == selectedCameraId }
         ?: uiState.cameras.firstOrNull()
@@ -133,6 +134,7 @@ fun LiveFocusScreen(
                 webRtcEngine = webRtcEngine,
                 exoPlayer = cameraExoPlayer,
                 fillScreen = fillScreen,
+                onCanPanChanged = { canPanVideo = it },
                 onFirstWebRtcFrame = onFirstWebRtcFrame,
                 onRetryStream = { onReconnectCamera(activeCamera) },
                 modifier = Modifier.fillMaxSize(),
@@ -254,6 +256,20 @@ fun LiveFocusScreen(
                                     modifier = Modifier.testTag("focus_switch_${cam.id}"),
                                 )
                             }
+                        }
+                    }
+                    if (fillScreen && canPanVideo) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("focus_pan_hint"),
+                        ) {
+                            Text(
+                                text = "Drag video to pan",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
                         }
                     }
                 }

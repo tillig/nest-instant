@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import com.example.data.auth.NestOAuthManager
 import com.example.data.local.CachedCameraDao
@@ -9,8 +11,14 @@ import com.example.data.model.CameraDeviceType
 import com.example.data.model.NestCamera
 import com.example.data.model.StreamProtocol
 import com.example.data.remote.ExecuteCommandRequest
+import com.example.data.remote.NetworkModule
+import com.example.data.remote.PubSubAckRequest
+import com.example.data.remote.PubSubApiService
+import com.example.data.remote.PubSubPullRequest
+import com.example.data.remote.PubSubReceivedMessageDto
 import com.example.data.remote.SdmApiService
 import com.example.data.remote.SdmDeviceDto
+import com.example.notifications.NestPubSubEventParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -19,6 +27,12 @@ import retrofit2.HttpException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+
+class SdmRateLimitException(
+    message: String,
+    val retryAfterMs: Long? = null,
+    cause: HttpException? = null,
+) : IllegalStateException(message, cause)
 
 data class NegotiatedStreamResult(
     val protocol: StreamProtocol,
@@ -35,6 +49,10 @@ class NestCameraRepository(
     private val oAuthManager: NestOAuthManager,
     private val cameraDao: CachedCameraDao,
     private val prefsStore: TokenAndPrefsStore,
+    private val pubSubApi: PubSubApiService = NetworkModule.pubSubApi,
+    private val snapshotFetcher: suspend (url: String, token: String) -> ByteArray? = { url, token ->
+        NetworkModule.downloadEventSnapshotBytes(url, token)
+    },
 ) {
     fun observeCameras(): Flow<List<NestCamera>> {
         return combine(
@@ -105,6 +123,7 @@ class NestCameraRepository(
                 401 -> "Nest OAuth token expired or revoked. Please reconnect your Google Nest account."
                 403 -> "Access denied by Nest SDM API. Ensure camera permissions are enabled in Partner Connections."
                 404 -> "Device Access project not found. Check NEST_SDM_PROJECT_ID."
+                429 -> "Nest API rate limit reached. Wait a few seconds and pull to refresh."
                 else -> "Failed to fetch Nest cameras (HTTP ${e.code()})."
             }
             Result.failure(IllegalStateException(friendlyMessage, e))
@@ -299,6 +318,15 @@ class NestCameraRepository(
         requestRtspStreamUrl(deviceId = camera.id)
 
     private fun mapStreamHttpException(e: HttpException, protocolLabel: String): IllegalStateException {
+        if (e.code() == 429) {
+            val retryAfterSeconds = e.response()?.headers()?.get("Retry-After")?.trim()?.toLongOrNull()
+            val retryAfterMs = retryAfterSeconds?.let { (it * 1000L).coerceIn(1_500L, 15_000L) }
+            return SdmRateLimitException(
+                message = "Nest temporarily rate-limited $protocolLabel streaming (HTTP 429).",
+                retryAfterMs = retryAfterMs,
+                cause = e,
+            )
+        }
         val message = when (e.code()) {
             400 -> "$protocolLabel live stream command rejected for this Nest camera."
             401 -> "Nest OAuth token expired or revoked. Please reconnect your Google Nest account."
@@ -345,6 +373,92 @@ class NestCameraRepository(
         throw e
     } catch (e: Throwable) {
         Result.failure(e)
+    }
+
+    suspend fun fetchDoorbellEventSnapshot(
+        deviceId: String,
+        eventId: String,
+    ): Result<Bitmap?> {
+        return try {
+            val config = oAuthManager.getConfigStatus()
+            require(config.isProjectIdConfigured) {
+                "NEST_SDM_PROJECT_ID is not configured in the environment."
+            }
+            val token = oAuthManager.getValidAccessToken().getOrThrow()
+            val response = sdmApi.executeCommand(
+                bearerToken = "Bearer $token",
+                projectId = config.projectId,
+                deviceId = deviceId,
+                body = ExecuteCommandRequest(
+                    command = "sdm.devices.commands.CameraEventImage.GenerateImage",
+                    params = mapOf("eventId" to eventId),
+                ),
+            )
+            val results = response.results
+                ?: return Result.success(null)
+            val imageUrl = results["url"] as? String
+                ?: return Result.success(null)
+            val basicToken = results["token"] as? String
+                ?: return Result.success(null)
+            val bytes = snapshotFetcher(imageUrl, basicToken)
+            val bitmap = if (bytes != null && bytes.isNotEmpty()) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } else {
+                null
+            }
+            Result.success(bitmap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pullPubSubMessages(
+        subscriptionPath: String,
+        returnImmediately: Boolean = false,
+    ): Result<List<PubSubReceivedMessageDto>> {
+        return try {
+            val normalized = NestPubSubEventParser.normalizeSubscriptionPath(subscriptionPath)
+            require(NestPubSubEventParser.isValidSubscriptionPath(normalized)) {
+                "Invalid Pub/Sub subscription path. Use projects/<project>/subscriptions/<subscription>."
+            }
+            val token = oAuthManager.getValidAccessToken().getOrThrow()
+            val response = pubSubApi.pull(
+                bearerToken = "Bearer $token",
+                subscriptionPath = normalized,
+                body = PubSubPullRequest(
+                    maxMessages = 10,
+                    returnImmediately = returnImmediately,
+                ),
+            )
+            Result.success(response.receivedMessages.orEmpty())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acknowledgePubSubMessages(
+        subscriptionPath: String,
+        ackIds: List<String>,
+    ): Result<Unit> {
+        if (ackIds.isEmpty()) return Result.success(Unit)
+        return try {
+            val normalized = NestPubSubEventParser.normalizeSubscriptionPath(subscriptionPath)
+            val token = oAuthManager.getValidAccessToken().getOrThrow()
+            pubSubApi.acknowledge(
+                bearerToken = "Bearer $token",
+                subscriptionPath = normalized,
+                body = PubSubAckRequest(ackIds = ackIds),
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
     }
 
     suspend fun recordMeasuredLatency(cameraId: String, latencyMs: Long) {
@@ -397,6 +511,8 @@ class NestCameraRepository(
         val isOffline = connectivityStatus?.equals("OFFLINE", ignoreCase = true) == true ||
             (connectivityTrait?.get("online") as? Boolean) == false
 
+        val supportsEventImage = traits.containsKey("sdm.devices.traits.CameraEventImage")
+
         return NestCamera(
             id = id,
             resourceName = dto.name,
@@ -409,6 +525,7 @@ class NestCameraRepository(
             batteryPercent = batteryPercent,
             isBatteryCharging = isBatteryCharging,
             isOffline = isOffline,
+            supportsEventImage = supportsEventImage,
         )
     }
 

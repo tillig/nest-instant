@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
@@ -20,7 +21,8 @@ import com.example.R
 object DoorbellNotificationHelper {
 
     const val CHANNEL_DOORBELL_RING = "doorbell_ring_alerts"
-    private const val ACTION_INSTANT_DOORBELL = "com.aistudio.nestinstant.ACTION_INSTANT_DOORBELL"
+    const val ACTION_INSTANT_DOORBELL = "com.aistudio.nestinstant.ACTION_INSTANT_DOORBELL"
+    const val EXTRA_CAMERA_ID = "com.aistudio.nestinstant.EXTRA_CAMERA_ID"
     private const val NOTIFICATION_ID_DOORBELL = 4101
 
     fun ensureNotificationChannels(context: Context) {
@@ -90,30 +92,36 @@ object DoorbellNotificationHelper {
     fun showDoorbellRingNotification(
         context: Context,
         cameraName: String,
+        cameraId: String? = null,
+        snapshotBitmap: Bitmap? = null,
         isTest: Boolean = false,
     ): Boolean {
         ensureNotificationChannels(context)
         if (!areNotificationsEnabled(context)) return false
 
+        val notificationId = NOTIFICATION_ID_DOORBELL + ((cameraId?.hashCode() ?: 0) and 0x0FFF)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_INSTANT_DOORBELL
+            if (!cameraId.isNullOrBlank()) {
+                putExtra(EXTRA_CAMERA_ID, cameraId)
+            }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            NOTIFICATION_ID_DOORBELL,
+            notificationId,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = if (isTest) "Test: $cameraName" else cameraName
-        val body = if (isTest) {
-            "Test doorbell ring alert · Tap to open live feed"
-        } else {
-            "Someone rang the doorbell · Tap for live video"
+        val title = if (isTest) "Test: $cameraName" else "$cameraName · Doorbell Ring"
+        val body = when {
+            isTest -> "Test doorbell ring alert · Tap to open live feed"
+            snapshotBitmap != null -> "Visitor at $cameraName · Tap for live video"
+            else -> "Someone rang $cameraName · Tap for live video"
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_DOORBELL_RING)
+        val builder = NotificationCompat.Builder(context, CHANNEL_DOORBELL_RING)
             .setSmallIcon(R.drawable.ic_doorbell_notification)
             .setContentTitle(title)
             .setContentText(body)
@@ -123,11 +131,22 @@ object DoorbellNotificationHelper {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (snapshotBitmap != null) {
+            builder.setLargeIcon(snapshotBitmap)
+            builder.setStyle(
+                NotificationCompat.BigPictureStyle()
+                    .bigPicture(snapshotBitmap)
+                    .bigLargeIcon(null as Bitmap?)
+                    .setBigContentTitle(title)
+                    .setSummaryText(body)
+            )
+        }
 
         return runCatching {
-            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_DOORBELL, notification)
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
             true
         }.getOrDefault(false)
     }
 }
+

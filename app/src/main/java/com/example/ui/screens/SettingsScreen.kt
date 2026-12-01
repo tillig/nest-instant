@@ -31,12 +31,14 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -78,6 +80,9 @@ fun SettingsScreen(
     onMuteOnStartChanged: (Boolean) -> Unit,
     onRtspBufferChanged: (Int) -> Unit,
     onShowStreamingDiagnosticsChanged: (Boolean) -> Unit,
+    onPubSubSubscriptionChanged: (String) -> Unit = {},
+    onPubSubMonitorEnabledChanged: (Boolean) -> Unit = {},
+    onTestPubSubConnection: () -> Unit = {},
     onSignOut: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -353,8 +358,136 @@ fun SettingsScreen(
                             )
                         }
 
+                        val buildPubSubSub = uiState.configStatus.configuredPubSubSubscription
+                        val isConfiguredViaBuild = buildPubSubSub.isNotBlank() &&
+                            uiState.preferences.pubSubSubscription.isBlank()
+
+                        if (isConfiguredViaBuild) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pubsub_build_configured_row"),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                DiagnosticRow(
+                                    label = "Pub/Sub Subscription",
+                                    value = "Configured via build secret",
+                                )
+                                FilledTonalButton(
+                                    onClick = onTestPubSubConnection,
+                                    enabled = !uiState.isTestingPubSub,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("test_pubsub_button"),
+                                ) {
+                                    if (uiState.isTestingPubSub) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier
+                                                .height(18.dp)
+                                                .width(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Text("Test Pub/Sub Connection")
+                                    }
+                                }
+                            }
+
+                            ToggleSettingRow(
+                                title = "Live Pub/Sub listener (while open)",
+                                subtitle = "Long-polls your Google Cloud Pub/Sub subscription for doorbell rings and attaches snapshot thumbnails when supported.",
+                                checked = uiState.preferences.pubSubMonitorEnabled,
+                                onCheckedChange = onPubSubMonitorEnabledChanged,
+                                testTag = "switch_pubsub_monitor",
+                            )
+                        } else {
+                            var subscriptionDraft by remember(uiState.preferences.pubSubSubscription) {
+                                mutableStateOf(uiState.preferences.pubSubSubscription)
+                            }
+                            val hasUnsavedPubSubChanges = subscriptionDraft.trim() != uiState.preferences.pubSubSubscription
+
+                            OutlinedTextField(
+                                value = subscriptionDraft,
+                                onValueChange = { subscriptionDraft = it },
+                                label = { Text("Google Cloud Pub/Sub Subscription") },
+                                placeholder = { Text("projects/your-project/subscriptions/your-sub") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pubsub_subscription_input"),
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onPubSubSubscriptionChanged(subscriptionDraft) },
+                                    enabled = hasUnsavedPubSubChanges || subscriptionDraft.isNotBlank(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("save_pubsub_subscription_button"),
+                                ) {
+                                    Text("Save Path")
+                                }
+
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (hasUnsavedPubSubChanges) {
+                                            onPubSubSubscriptionChanged(subscriptionDraft)
+                                        }
+                                        onTestPubSubConnection()
+                                    },
+                                    enabled = !uiState.isTestingPubSub,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("test_pubsub_button"),
+                                ) {
+                                    if (uiState.isTestingPubSub) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier
+                                                .height(18.dp)
+                                                .width(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Text("Test Pub/Sub")
+                                    }
+                                }
+                            }
+
+                            ToggleSettingRow(
+                                title = "Live Pub/Sub listener (while open)",
+                                subtitle = "Long-polls your Google Cloud Pub/Sub subscription for doorbell rings and attaches snapshot thumbnails when supported.",
+                                checked = uiState.preferences.pubSubMonitorEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (hasUnsavedPubSubChanges && subscriptionDraft.isNotBlank()) {
+                                        onPubSubSubscriptionChanged(subscriptionDraft)
+                                    }
+                                    onPubSubMonitorEnabledChanged(enabled)
+                                },
+                                testTag = "switch_pubsub_monitor",
+                            )
+                        }
+
+                        uiState.pubSubStatusMessage?.let { status ->
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (status.startsWith("Connected") || status.startsWith("Listening")) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.testTag("pubsub_status_text"),
+                            )
+                        }
+
                         Text(
-                            text = "Note: Google Nest's camera API does not push ring events directly to phones. Real-time rings require a Google Cloud Pub/Sub topic linked in Device Access and a push relay (such as Firebase Cloud Messaging).",
+                            text = "How alerts work: NestInstant pulls real doorbell ring events and snapshots (on Nest Hello / RTSP doorbells) from Pub/Sub while the app is open. Set NEST_PUBSUB_SUBSCRIPTION as a build secret in GitHub/.env to preconfigure it without typing it here. Google's Nest SDM API does not include Familiar Face names, and battery/newer WebRTC-only doorbells do not provide snapshot images.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

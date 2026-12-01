@@ -114,8 +114,11 @@ class MainActivity : ComponentActivity() {
             viewModel.handleOAuthRedirect(data)
             return
         }
-        if (intent?.action == "com.aistudio.nestinstant.ACTION_INSTANT_DOORBELL") {
-            viewModel.triggerInstantDoorbellLaunch()
+        if (intent?.action == com.example.notifications.DoorbellNotificationHelper.ACTION_INSTANT_DOORBELL) {
+            val targetCameraId = intent.getStringExtra(
+                com.example.notifications.DoorbellNotificationHelper.EXTRA_CAMERA_ID
+            )
+            viewModel.triggerInstantDoorbellLaunch(targetCameraId)
         }
     }
 
@@ -238,6 +241,9 @@ private fun NestInstantRoot(
                         onMuteOnStartChanged = viewModel::updateMuteOnStart,
                         onRtspBufferChanged = viewModel::updateRtspBufferMs,
                         onShowStreamingDiagnosticsChanged = viewModel::updateShowStreamingDiagnostics,
+                        onPubSubSubscriptionChanged = viewModel::updatePubSubSubscription,
+                        onPubSubMonitorEnabledChanged = viewModel::updatePubSubMonitorEnabled,
+                        onTestPubSubConnection = viewModel::testPubSubConnection,
                         onSignOut = onSignOut,
                         onBack = { navController.popBackStack() },
                     )

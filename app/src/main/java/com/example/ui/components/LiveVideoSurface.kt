@@ -10,17 +10,17 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -35,8 +35,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,13 +49,18 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -65,6 +72,7 @@ import com.example.data.model.StreamState
 import com.example.streaming.WebRtcEngine
 import org.webrtc.SurfaceViewRenderer
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun LiveVideoSurface(
@@ -76,10 +84,17 @@ fun LiveVideoSurface(
     onRetryStream: () -> Unit,
     modifier: Modifier = Modifier,
     fillScreen: Boolean = false,
+    onCanPanChanged: (Boolean) -> Unit = {},
 ) {
     val isThisCameraNegotiating = streamState is StreamState.Negotiating && streamState.cameraId == camera.id
     val isThisCameraLive = streamState is StreamState.Live && streamState.cameraId == camera.id
     val isThisCameraError = streamState is StreamState.Error && streamState.cameraId == camera.id
+
+    LaunchedEffect(isThisCameraLive, fillScreen) {
+        if (!isThisCameraLive || !fillScreen) {
+            onCanPanChanged(false)
+        }
+    }
 
     Box(
         modifier = modifier.background(Color(0xFF06080D)),
@@ -93,13 +108,16 @@ fun LiveVideoSurface(
                             cameraId = camera.id,
                             webRtcEngine = webRtcEngine,
                             fillScreen = fillScreen,
+                            onCanPanChanged = onCanPanChanged,
                             onFirstFrame = { onFirstWebRtcFrame(camera.id) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (streamState.protocol == StreamProtocol.RTSP && exoPlayer != null) {
                         Media3LivePlayerView(
                             exoPlayer = exoPlayer,
+                            cameraId = camera.id,
                             fillScreen = fillScreen,
+                            onCanPanChanged = onCanPanChanged,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -286,10 +304,95 @@ private fun ConnectingOverlay(label: String) {
 }
 
 @Composable
+private fun PannableVideoViewport(
+    cameraId: String,
+    videoAspectRatio: Float,
+    fillScreen: Boolean,
+    onCanPanChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable (surfaceModifier: Modifier) -> Unit,
+) {
+    val density = LocalDensity.current
+    val safeAspect = videoAspectRatio.takeIf { it.isFinite() && it > 0.1f } ?: (16f / 9f)
+    var panX by remember(cameraId) { mutableFloatStateOf(0f) }
+    var panY by remember(cameraId) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(fillScreen, cameraId) {
+        if (!fillScreen) {
+            panX = 0f
+            panY = 0f
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.clipToBounds(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val containerAspect = containerW / containerH
+
+        val (targetW, targetH) = if (fillScreen) {
+            if (safeAspect > containerAspect) {
+                (containerH * safeAspect) to containerH
+            } else {
+                containerW to (containerW / safeAspect)
+            }
+        } else {
+            if (safeAspect >= containerAspect) {
+                containerW to (containerW / safeAspect)
+            } else {
+                (containerH * safeAspect) to containerH
+            }
+        }
+
+        val maxPanX = if (fillScreen) ((targetW - containerW) / 2f).coerceAtLeast(0f) else 0f
+        val maxPanY = if (fillScreen) ((targetH - containerH) / 2f).coerceAtLeast(0f) else 0f
+        val canPan = fillScreen && (maxPanX > 1f || maxPanY > 1f)
+
+        LaunchedEffect(canPan) {
+            onCanPanChanged(canPan)
+        }
+        LaunchedEffect(maxPanX, maxPanY) {
+            panX = panX.coerceIn(-maxPanX, maxPanX)
+            panY = panY.coerceIn(-maxPanY, maxPanY)
+        }
+
+        val widthDp = with(density) { targetW.toDp() }
+        val heightDp = with(density) { targetH.toDp() }
+        val dragModifier = if (canPan) {
+            Modifier.pointerInput(cameraId, maxPanX, maxPanY) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    panX = (panX + dragAmount.x).coerceIn(-maxPanX, maxPanX)
+                    panY = (panY + dragAmount.y).coerceIn(-maxPanY, maxPanY)
+                }
+            }
+        } else {
+            Modifier
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(dragModifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            content(
+                Modifier
+                    .requiredSize(width = widthDp, height = heightDp)
+                    .offset { IntOffset(panX.roundToInt(), panY.roundToInt()) }
+            )
+        }
+    }
+}
+
+@Composable
 private fun WebRtcSurfaceView(
     cameraId: String,
     webRtcEngine: WebRtcEngine,
     fillScreen: Boolean,
+    onCanPanChanged: (Boolean) -> Unit,
     onFirstFrame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -320,26 +423,13 @@ private fun WebRtcSurfaceView(
         }
     }
 
-    BoxWithConstraints(
-        modifier = modifier.clipToBounds(),
-        contentAlignment = Alignment.Center,
-    ) {
-        val surfaceModifier = if (fillScreen) {
-            Modifier.fillMaxSize()
-        } else {
-            val aspect = videoAspectRatio ?: (16f / 9f)
-            val boxAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else (16f / 9f)
-            if (aspect >= boxAspect) {
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(aspect)
-            } else {
-                Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(aspect, matchHeightConstraintsFirst = true)
-            }
-        }
-
+    PannableVideoViewport(
+        cameraId = cameraId,
+        videoAspectRatio = videoAspectRatio ?: (16f / 9f),
+        fillScreen = fillScreen,
+        onCanPanChanged = onCanPanChanged,
+        modifier = modifier,
+    ) { surfaceModifier ->
         AndroidView(
             factory = { ctx ->
                 SurfaceViewRenderer(ctx).also { renderer ->
@@ -347,7 +437,7 @@ private fun WebRtcSurfaceView(
                     webRtcEngine.attachSurfaceRenderer(
                         cameraId = cameraId,
                         renderer = renderer,
-                        fillScreen = fillScreen,
+                        fillScreen = false,
                         onFrameResolutionChanged = onResolutionChanged,
                         onFirstFrameRendered = { latestOnFirstFrame() },
                     )
@@ -358,7 +448,7 @@ private fun WebRtcSurfaceView(
                 webRtcEngine.attachSurfaceRenderer(
                     cameraId = cameraId,
                     renderer = renderer,
-                    fillScreen = fillScreen,
+                    fillScreen = false,
                     onFrameResolutionChanged = onResolutionChanged,
                     onFirstFrameRendered = { latestOnFirstFrame() },
                 )
@@ -381,48 +471,74 @@ fun Media3LivePlayerView(
     exoPlayer: ExoPlayer,
     modifier: Modifier = Modifier,
     fillScreen: Boolean = false,
+    cameraId: String = "rtsp",
+    onCanPanChanged: (Boolean) -> Unit = {},
 ) {
     val playerViewHolder = remember {
         arrayOfNulls<PlayerView>(1)
     }
-
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                keepScreenOn = true
-                resizeMode = if (fillScreen) {
-                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                } else {
-                    AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                player = exoPlayer
-            }.also { playerViewHolder[0] = it }
-        },
-        update = { playerView ->
-            playerViewHolder[0] = playerView
-            val targetMode = if (fillScreen) {
-                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            } else {
-                AspectRatioFrameLayout.RESIZE_MODE_FIT
-            }
-            if (playerView.resizeMode != targetMode) {
-                playerView.resizeMode = targetMode
-                playerView.requestLayout()
-            }
-            if (playerView.player !== exoPlayer) {
-                playerView.player = exoPlayer
-            }
-        },
-        modifier = modifier.testTag("rtsp_surface"),
-    )
+    var videoAspectRatio by remember(exoPlayer) {
+        val sz = exoPlayer.videoSize
+        val initial = if (sz.width > 0 && sz.height > 0) {
+            val ratio = if (sz.pixelWidthHeightRatio > 0f) sz.pixelWidthHeightRatio else 1f
+            (sz.width.toFloat() * ratio) / sz.height.toFloat()
+        } else {
+            null
+        }
+        mutableStateOf(initial)
+    }
 
     DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
+                    val newAspect = (videoSize.width.toFloat() * ratio) / videoSize.height.toFloat()
+                    val current = videoAspectRatio
+                    if (current == null || abs(current - newAspect) > 0.02f) {
+                        videoAspectRatio = newAspect
+                    }
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
         onDispose {
+            exoPlayer.removeListener(listener)
             playerViewHolder[0]?.player = null
             playerViewHolder[0] = null
         }
     }
+
+    PannableVideoViewport(
+        cameraId = cameraId,
+        videoAspectRatio = videoAspectRatio ?: (16f / 9f),
+        fillScreen = fillScreen,
+        onCanPanChanged = onCanPanChanged,
+        modifier = modifier,
+    ) { surfaceModifier ->
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    keepScreenOn = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    player = exoPlayer
+                }.also { playerViewHolder[0] = it }
+            },
+            update = { playerView ->
+                playerViewHolder[0] = playerView
+                if (playerView.resizeMode != AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                    playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    playerView.requestLayout()
+                }
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+            },
+            modifier = surfaceModifier.testTag("rtsp_surface"),
+        )
+    }
 }
+

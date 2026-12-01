@@ -33,9 +33,14 @@ open class TokenAndPrefsStore(private val context: Context) {
         val PINNED_CAMERA_ID = stringPreferencesKey("pinned_camera_id")
         val SHOW_STREAMING_DIAGNOSTICS = booleanPreferencesKey("show_streaming_diagnostics")
         val NOTIFICATION_PROMPT_SHOWN = booleanPreferencesKey("notification_prompt_shown")
+        val PUBSUB_SUBSCRIPTION = stringPreferencesKey("pubsub_subscription")
+        val PUBSUB_MONITOR_ENABLED = booleanPreferencesKey("pubsub_monitor_enabled")
     }
 
     open val preferencesFlow: Flow<AppPreferences> = context.nestInstantDataStore.data.map { prefs ->
+        val defaultMonitorEnabled = com.example.notifications.NestPubSubEventParser.isValidSubscriptionPath(
+            com.example.BuildConfig.NEST_PUBSUB_SUBSCRIPTION
+        )
         AppPreferences(
             preferWebRtc = prefs[Keys.PREFER_WEBRTC] ?: true,
             muteOnStart = prefs[Keys.MUTE_ON_START] ?: true,
@@ -43,6 +48,8 @@ open class TokenAndPrefsStore(private val context: Context) {
             pinnedCameraId = prefs[Keys.PINNED_CAMERA_ID]?.takeIf { it.isNotBlank() },
             showStreamingDiagnostics = prefs[Keys.SHOW_STREAMING_DIAGNOSTICS] ?: false,
             notificationPromptShown = prefs[Keys.NOTIFICATION_PROMPT_SHOWN] ?: false,
+            pubSubSubscription = prefs[Keys.PUBSUB_SUBSCRIPTION].orEmpty(),
+            pubSubMonitorEnabled = prefs[Keys.PUBSUB_MONITOR_ENABLED] ?: defaultMonitorEnabled,
         )
     }
 
@@ -152,5 +159,14 @@ open class TokenAndPrefsStore(private val context: Context) {
 
     suspend fun markNotificationPromptShown() {
         context.nestInstantDataStore.edit { it[Keys.NOTIFICATION_PROMPT_SHOWN] = true }
+    }
+
+    suspend fun updatePubSubSubscription(subscription: String) {
+        val cleaned = subscription.trim().trimStart('/')
+        context.nestInstantDataStore.edit { it[Keys.PUBSUB_SUBSCRIPTION] = cleaned }
+    }
+
+    suspend fun updatePubSubMonitorEnabled(enabled: Boolean) {
+        context.nestInstantDataStore.edit { it[Keys.PUBSUB_MONITOR_ENABLED] = enabled }
     }
 }
