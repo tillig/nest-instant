@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,11 +25,11 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -43,8 +45,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.viewmodel.NestInstantUiState
@@ -55,7 +59,6 @@ import java.util.Date
 @Composable
 fun SettingsScreen(
     uiState: NestInstantUiState,
-    onAutoConnectChanged: (Boolean) -> Unit,
     onPreferWebRtcChanged: (Boolean) -> Unit,
     onMuteOnStartChanged: (Boolean) -> Unit,
     onRtspBufferChanged: (Int) -> Unit,
@@ -128,14 +131,6 @@ fun SettingsScreen(
                         )
 
                         ToggleSettingRow(
-                            title = "Auto-connect on launch",
-                            subtitle = "Start live video feeds for all online cameras as soon as NestInstant opens.",
-                            checked = uiState.preferences.autoConnectPrimary,
-                            onCheckedChange = onAutoConnectChanged,
-                            testTag = "switch_auto_connect",
-                        )
-
-                        ToggleSettingRow(
                             title = "Prefer WebRTC over RTSP",
                             subtitle = "Uses direct peer-to-peer WebRTC signaling for sub-second video startup.",
                             checked = uiState.preferences.preferWebRtc,
@@ -151,23 +146,52 @@ fun SettingsScreen(
                             testTag = "switch_mute_on_start",
                         )
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectableGroup(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text(
                                 text = "RTSP playback buffer (legacy cameras)",
                                 style = MaterialTheme.typography.titleMedium,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(
-                                    100 to "100ms Ultra",
-                                    150 to "150ms Fast",
-                                    400 to "400ms Stable",
-                                ).forEach { (ms, label) ->
-                                    FilterChip(
-                                        selected = uiState.preferences.rtspBufferMs == ms,
-                                        onClick = { onRtspBufferChanged(ms) },
-                                        label = { Text(label) },
-                                        modifier = Modifier.testTag("rtsp_buffer_$ms"),
+                            listOf(
+                                Triple(100, "100 ms · Ultra-low latency", "Fastest startup on strong Wi-Fi"),
+                                Triple(150, "150 ms · Fast", "Balanced startup speed and smoothness"),
+                                Triple(400, "400 ms · Stable", "Extra buffering for weaker connections"),
+                            ).forEach { (ms, label, subtitle) ->
+                                val selected = uiState.preferences.rtspBufferMs == ms
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .selectable(
+                                            selected = selected,
+                                            onClick = { onRtspBufferChanged(ms) },
+                                            role = Role.RadioButton,
+                                        )
+                                        .minimumInteractiveComponentSize()
+                                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                                        .testTag("rtsp_buffer_$ms"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = null,
                                     )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

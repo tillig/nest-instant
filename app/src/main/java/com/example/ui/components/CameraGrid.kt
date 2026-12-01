@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -86,7 +85,6 @@ fun CameraGrid(
     webRtcEngine: WebRtcEngine,
     deviceSyncError: String?,
     onStartStream: (NestCamera) -> Unit,
-    onStopStream: (String) -> Unit,
     onToggleMute: (String) -> Unit,
     onToggleTwoWayMic: (String, Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
@@ -160,7 +158,6 @@ fun CameraGrid(
                             webRtcEngine = webRtcEngine,
                             showStreamingDiagnostics = showStreamingDiagnostics,
                             onStartStream = { onStartStream(primaryCamera) },
-                            onStopStream = { onStopStream(primaryCamera.id) },
                             onToggleMute = { onToggleMute(primaryCamera.id) },
                             onToggleTwoWayMic = { active -> onToggleTwoWayMic(primaryCamera.id, active) },
                             onFirstWebRtcFrame = onFirstWebRtcFrame,
@@ -192,7 +189,6 @@ fun CameraGrid(
                             webRtcEngine = webRtcEngine,
                             showStreamingDiagnostics = showStreamingDiagnostics,
                             onStartStream = { onStartStream(camera) },
-                            onStopStream = { onStopStream(camera.id) },
                             onToggleMute = { onToggleMute(camera.id) },
                             onToggleTwoWayMic = { active -> onToggleTwoWayMic(camera.id, active) },
                             onFirstWebRtcFrame = onFirstWebRtcFrame,
@@ -215,7 +211,6 @@ private fun PriorityCameraCard(
     webRtcEngine: WebRtcEngine,
     showStreamingDiagnostics: Boolean,
     onStartStream: () -> Unit,
-    onStopStream: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
@@ -285,7 +280,6 @@ private fun PriorityCameraCard(
                         onToggleMute = onToggleMute,
                         onToggleTwoWayMic = onToggleTwoWayMic,
                         onEnterPip = onEnterPip,
-                        onStopStream = onStopStream,
                     )
                 }
             }
@@ -301,7 +295,6 @@ private fun CameraGridItemCard(
     webRtcEngine: WebRtcEngine,
     showStreamingDiagnostics: Boolean,
     onStartStream: () -> Unit,
-    onStopStream: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
@@ -382,7 +375,6 @@ private fun CameraGridItemCard(
                         onToggleMute = onToggleMute,
                         onToggleTwoWayMic = onToggleTwoWayMic,
                         onEnterPip = onEnterPip,
-                        onStopStream = onStopStream,
                     )
                 }
             }
@@ -558,7 +550,6 @@ private fun CameraLiveControlBar(
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
     onEnterPip: () -> Unit,
-    onStopStream: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -613,20 +604,6 @@ private fun CameraLiveControlBar(
             Icon(
                 imageVector = Icons.Rounded.PictureInPictureAlt,
                 contentDescription = stringResource(R.string.cd_pip),
-            )
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        FilledTonalIconButton(
-            onClick = onStopStream,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("stop_stream_button_${camera.id}"),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Stop,
-                contentDescription = "Stop stream",
             )
         }
     }

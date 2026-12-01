@@ -27,7 +27,6 @@ open class TokenAndPrefsStore(private val context: Context) {
         val PKCE_VERIFIER = stringPreferencesKey("pkce_verifier")
         val OAUTH_STATE = stringPreferencesKey("oauth_state")
 
-        val AUTO_CONNECT_PRIMARY = booleanPreferencesKey("auto_connect_primary")
         val PREFER_WEBRTC = booleanPreferencesKey("prefer_webrtc")
         val MUTE_ON_START = booleanPreferencesKey("mute_on_start")
         val RTSP_BUFFER_MS = intPreferencesKey("rtsp_buffer_ms")
@@ -37,7 +36,6 @@ open class TokenAndPrefsStore(private val context: Context) {
 
     open val preferencesFlow: Flow<AppPreferences> = context.nestInstantDataStore.data.map { prefs ->
         AppPreferences(
-            autoConnectPrimary = prefs[Keys.AUTO_CONNECT_PRIMARY] ?: true,
             preferWebRtc = prefs[Keys.PREFER_WEBRTC] ?: true,
             muteOnStart = prefs[Keys.MUTE_ON_START] ?: true,
             rtspBufferMs = prefs[Keys.RTSP_BUFFER_MS] ?: 150,
@@ -125,10 +123,6 @@ open class TokenAndPrefsStore(private val context: Context) {
             it.remove(Keys.OAUTH_STATE)
         }
         return if (verifier.isNotBlank() && state.isNotBlank()) verifier to state else null
-    }
-
-    suspend fun updateAutoConnect(enabled: Boolean) {
-        context.nestInstantDataStore.edit { it[Keys.AUTO_CONNECT_PRIMARY] = enabled }
     }
 
     suspend fun updatePreferWebRtc(enabled: Boolean) {

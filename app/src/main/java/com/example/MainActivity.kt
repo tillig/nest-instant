@@ -3,6 +3,7 @@ package com.example
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -59,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         enableEdgeToEdge()
         handleIncomingIntent(intent)
 
@@ -192,7 +194,6 @@ private fun NestInstantRoot(
                         webRtcEngine = viewModel.webRtcEngine,
                         onRefreshCameras = { viewModel.refreshCameras(silent = false) },
                         onStartStream = { viewModel.startStream(it) },
-                        onStopStream = { viewModel.stopStream(it) },
                         onToggleMute = { viewModel.toggleAudioMute(it) },
                         onSetTwoWayMic = { camId, enabled -> viewModel.setTwoWayMicEnabled(camId, enabled) },
                         onFirstWebRtcFrame = { viewModel.onFirstVideoFrameRendered(it) },
@@ -232,7 +233,6 @@ private fun NestInstantRoot(
                 composable<RouteSettings> {
                     SettingsScreen(
                         uiState = uiState,
-                        onAutoConnectChanged = viewModel::updateAutoConnect,
                         onPreferWebRtcChanged = viewModel::updatePreferWebRtc,
                         onMuteOnStartChanged = viewModel::updateMuteOnStart,
                         onRtspBufferChanged = viewModel::updateRtspBufferMs,

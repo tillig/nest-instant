@@ -149,7 +149,6 @@ class NestInstantViewModel(
                     state.authStatus == AuthStatus.SIGNED_IN &&
                     cameras.isNotEmpty() &&
                     !autoConnectAttempted &&
-                    state.preferences.autoConnectPrimary &&
                     state.streamStates.isEmpty()
                 ) {
                     val onlineCameras = cameras.filter { !it.isOffline }
@@ -192,8 +191,7 @@ class NestInstantViewModel(
         }
         if (errorCameras.isNotEmpty()) {
             startAllOnlineStreams(errorCameras, forceRestart = true)
-        } else if (state.preferences.autoConnectPrimary &&
-            state.cameras.isNotEmpty() &&
+        } else if (state.cameras.isNotEmpty() &&
             state.streamStates.values.none { it is StreamState.Live || it is StreamState.Negotiating }
         ) {
             val onlineCameras = state.cameras.filter { !it.isOffline }
@@ -348,7 +346,6 @@ class NestInstantViewModel(
                     if (isAppInForeground &&
                         list.isNotEmpty() &&
                         !autoConnectAttempted &&
-                        state.preferences.autoConnectPrimary &&
                         state.streamStates.isEmpty()
                     ) {
                         val onlineCameras = list.filter { !it.isOffline }
@@ -917,10 +914,6 @@ class NestInstantViewModel(
             val currentPinned = _uiState.value.preferences.pinnedCameraId
             prefsStore.setPinnedCameraId(if (currentPinned == cameraId) null else cameraId)
         }
-    }
-
-    fun updateAutoConnect(enabled: Boolean) {
-        viewModelScope.launch { prefsStore.updateAutoConnect(enabled) }
     }
 
     fun updatePreferWebRtc(enabled: Boolean) {

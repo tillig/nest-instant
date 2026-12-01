@@ -3,6 +3,7 @@ package com.example.streaming
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -95,7 +96,12 @@ class WebRtcEngine(private val appContext: Context) {
                 )
                 val useHardwareAec = JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
                 val useHardwareNs = JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
+                val mediaAudioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
                 val audioDeviceModule = JavaAudioDeviceModule.builder(appContext)
+                    .setAudioAttributes(mediaAudioAttributes)
                     .setUseHardwareAcousticEchoCanceler(useHardwareAec)
                     .setUseHardwareNoiseSuppressor(useHardwareNs)
                     .createAudioDeviceModule()

@@ -80,7 +80,6 @@ data class AuthSession(
 }
 
 data class AppPreferences(
-    val autoConnectPrimary: Boolean = true,
     val preferWebRtc: Boolean = true,
     val muteOnStart: Boolean = true,
     val rtspBufferMs: Int = 150,

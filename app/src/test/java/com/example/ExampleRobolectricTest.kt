@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -307,7 +308,6 @@ class ExampleRobolectricTest {
                     webRtcEngine = WebRtcEngine(context),
                     deviceSyncError = null,
                     onStartStream = {},
-                    onStopStream = {},
                     onToggleMute = {},
                     onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
@@ -511,7 +511,6 @@ class ExampleRobolectricTest {
                     isRefreshing = false,
                     onRefresh = { refreshCount++ },
                     onStartStream = {},
-                    onStopStream = {},
                     onToggleMute = {},
                     onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
@@ -625,7 +624,6 @@ class ExampleRobolectricTest {
                     webRtcEngine = WebRtcEngine(context),
                     deviceSyncError = null,
                     onStartStream = {},
-                    onStopStream = {},
                     onToggleMute = {},
                     onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
@@ -723,7 +721,6 @@ class ExampleRobolectricTest {
                     webRtcEngine = WebRtcEngine(context),
                     deviceSyncError = null,
                     onStartStream = {},
-                    onStopStream = {},
                     onToggleMute = {},
                     onToggleTwoWayMic = { _, _ -> },
                     onFirstWebRtcFrame = {},
@@ -804,7 +801,6 @@ class ExampleRobolectricTest {
                         deviceSyncError = null,
                         showStreamingDiagnostics = showDiagnostics,
                         onStartStream = {},
-                        onStopStream = {},
                         onToggleMute = {},
                         onToggleTwoWayMic = { _, _ -> },
                         onFirstWebRtcFrame = {},
@@ -1090,7 +1086,6 @@ class ExampleRobolectricTest {
                         webRtcEngine = WebRtcEngine(context),
                         deviceSyncError = null,
                         onStartStream = {},
-                        onStopStream = {},
                         onToggleMute = {},
                         onToggleTwoWayMic = { _, _ -> },
                         onFirstWebRtcFrame = {},
@@ -1106,8 +1101,10 @@ class ExampleRobolectricTest {
             composeRule.onNodeWithText("DOORBELL PRIORITY").assertDoesNotExist()
             composeRule.onNodeWithText("Instant Focus").assertDoesNotExist()
             composeRule.onNodeWithTag("pin_camera_cam-yard", useUnmergedTree = true).assertDoesNotExist()
+            composeRule.onNodeWithTag("stop_stream_button_cam-yard", useUnmergedTree = true).assertDoesNotExist()
             composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_door-1"))
             composeRule.onNodeWithTag("pin_camera_door-1", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithTag("stop_stream_button_door-1", useUnmergedTree = true).assertDoesNotExist()
 
             composeRule.onNodeWithTag("video_tap_door-1", useUnmergedTree = true).performClick()
             composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-yard"))
@@ -1186,6 +1183,49 @@ class ExampleRobolectricTest {
             composeRule.onNodeWithTag("focus_zoom_toggle_button").assertIsDisplayed()
         } finally {
             rtspManager.release()
+        }
+    }
+
+    @Test
+    fun `settingsScreen omits auto-connect option and uses radio buttons for rtsp buffer`() {
+        val selectedBuffers = mutableListOf<Int>()
+        val uiState = com.example.ui.viewmodel.NestInstantUiState(
+            configStatus = SdmConfigStatus(
+                projectId = "test-project-id",
+                clientId = "test-client-id",
+                hasClientSecret = false,
+            ),
+        )
+
+        composeRule.setContent {
+            NestInstantTheme {
+                com.example.ui.screens.SettingsScreen(
+                    uiState = uiState,
+                    onPreferWebRtcChanged = {},
+                    onMuteOnStartChanged = {},
+                    onRtspBufferChanged = { selectedBuffers.add(it) },
+                    onShowStreamingDiagnosticsChanged = {},
+                    onSignOut = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Auto-connect on launch").assertDoesNotExist()
+        composeRule.onNodeWithTag("switch_auto_connect").assertDoesNotExist()
+        composeRule.onNodeWithTag("rtsp_buffer_100").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("rtsp_buffer_150").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("rtsp_buffer_400").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(listOf(400), selectedBuffers)
+    }
+
+    @Test
+    fun `mainActivity routes hardware volume controls to STREAM_MUSIC`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            assertEquals(android.media.AudioManager.STREAM_MUSIC, controller.get().volumeControlStream)
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 

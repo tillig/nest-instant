@@ -65,7 +65,6 @@ fun CameraDashboardScreen(
     webRtcEngine: WebRtcEngine,
     onRefreshCameras: () -> Unit,
     onStartStream: (NestCamera) -> Unit,
-    onStopStream: (String) -> Unit,
     onToggleMute: (String) -> Unit,
     onSetTwoWayMic: (String, Boolean) -> Unit,
     onFirstWebRtcFrame: (String) -> Unit,
@@ -174,7 +173,6 @@ fun CameraDashboardScreen(
                     isRefreshing = uiState.isRefreshingDevices,
                     onRefresh = onRefreshCameras,
                     onStartStream = onStartStream,
-                    onStopStream = onStopStream,
                     onToggleMute = onToggleMute,
                     onToggleTwoWayMic = { cameraId, currentlyActive ->
                         if (currentlyActive) {
