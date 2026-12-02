@@ -155,7 +155,7 @@ class ExampleRobolectricTest {
         assertEquals("S256", uriWithHint.getQueryParameter("code_challenge_method"))
         assertEquals("state-123", uriWithHint.getQueryParameter("state"))
         assertEquals(
-            "https://www.googleapis.com/auth/sdm.service https://www.googleapis.com/auth/pubsub",
+            "https://www.googleapis.com/auth/sdm.service",
             uriWithHint.getQueryParameter("scope"),
         )
         assertEquals("com.aistudio.nestinstant.xrtkqz:/oauth2redirect", uriWithHint.getQueryParameter("redirect_uri"))
@@ -1639,60 +1639,36 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `pubSubEventParser decodes DoorbellChime payload and normalizes subscription path`() {
-        assertEquals(
-            "projects/demo-proj/subscriptions/nest-sub",
-            com.example.notifications.NestPubSubEventParser.normalizeSubscriptionPath(
-                "https://pubsub.googleapis.com/v1/projects/demo-proj/subscriptions/nest-sub"
-            ),
-        )
-        assertTrue(
-            com.example.notifications.NestPubSubEventParser.isValidSubscriptionPath(
-                "projects/demo-proj/subscriptions/nest-sub"
+    fun `doorbellPushParser parses DoorbellChime FCM payload, checks freshness, and deduplicates`() {
+        com.example.notifications.DoorbellAlertDeduplicator.clearForTest()
+        val nowMs = 1_750_000_000_000L
+
+        assertNull(
+            com.example.notifications.DoorbellPushParser.parseFcmData(
+                data = mapOf("type" to "motion", "deviceId" to "door-99"),
+                nowEpochMs = nowMs,
             )
         )
-        assertFalse(
-            com.example.notifications.NestPubSubEventParser.isValidSubscriptionPath("bad-path")
-        )
 
-        val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
-        }.format(java.util.Date())
-
-        val payloadJson = """
-            {
-              "eventId": "evt-top-1",
-              "timestamp": "$nowIso",
-              "resourceUpdate": {
-                "name": "enterprises/p-1/devices/door-99",
-                "events": {
-                  "sdm.devices.events.DoorbellChime.Chime": {
-                    "eventSessionId": "sess-1",
-                    "eventId": "evt-chime-99"
-                  }
-                }
-              },
-              "eventThreadId": "thread-1"
-            }
-        """.trimIndent()
-        val encoded = android.util.Base64.encodeToString(
-            payloadJson.toByteArray(Charsets.UTF_8),
-            android.util.Base64.NO_WRAP,
-        )
-        val received = com.example.data.remote.PubSubReceivedMessageDto(
-            ackId = "ack-1",
-            message = com.example.data.remote.PubSubMessageDto(
-                data = encoded,
-                messageId = "msg-1",
-                publishTime = nowIso,
+        val parsed = com.example.notifications.DoorbellPushParser.parseFcmData(
+            data = mapOf(
+                "type" to "doorbell_chime",
+                "deviceId" to "door-99",
+                "eventId" to "evt-chime-99",
+                "timestampMs" to nowMs.toString(),
+                "dedupKey" to "msg-1",
             ),
+            fallbackMessageId = "fcm-fallback",
+            nowEpochMs = nowMs,
         )
-
-        val parsed = com.example.notifications.NestPubSubEventParser.parseDoorbellChime(received)
         assertEquals("door-99", parsed?.deviceId)
         assertEquals("evt-chime-99", parsed?.eventId)
         assertEquals("msg-1", parsed?.dedupKey)
-        assertTrue(parsed?.isFreshEvent() == true)
+        assertTrue(parsed?.isFreshEvent(nowEpochMs = nowMs + 30_000L) == true)
+        assertFalse(parsed?.isFreshEvent(nowEpochMs = nowMs + 180_000L) == true)
+
+        assertTrue(com.example.notifications.DoorbellAlertDeduplicator.markIfNew("msg-1"))
+        assertFalse(com.example.notifications.DoorbellAlertDeduplicator.markIfNew("msg-1"))
     }
 
     @Test
@@ -1788,28 +1764,26 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `viewModel pulls PubSub chime, acks, fetches snapshot, and emits alert`() = runTest {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+    fun `fcmPushService posts notification with snapshot when doorbell belongs to signed-in user`() = runTest {
+        com.example.notifications.DoorbellAlertDeduplicator.clearForTest()
+        val app = ApplicationProvider.getApplicationContext<NestInstantApp>()
+        val db = Room.inMemoryDatabaseBuilder(app, NestInstantDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         val sessionFlow = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(
             AuthSession(
-                accessToken = "tok-ps",
-                refreshToken = "ref-ps",
+                accessToken = "tok-fcm",
+                refreshToken = "ref-fcm",
                 expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
                 accountEmail = "resident@example.com",
             )
         )
-        val emailFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>("resident@example.com")
-        val prefsStore = object : TokenAndPrefsStore(context, defaultPubSubMonitorEnabled = false) {
+        val prefsStore = object : TokenAndPrefsStore(app) {
             override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
-            override val verifiedAccountEmailFlow: kotlinx.coroutines.flow.Flow<String?> = emailFlow
+            override suspend fun getAuthSession(): AuthSession? = sessionFlow.value
         }
-        val rtspManager = RtspPlayerManager(context)
-        val webRtcEngine = WebRtcEngine(context)
         try {
-            prefsStore.updatePubSubSubscription("projects/p1/subscriptions/doorbell-sub")
+            prefsStore.updateDoorbellAlertsEnabled(true)
             val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
                 override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
                     projectId = "test-project-id",
@@ -1817,7 +1791,7 @@ class ExampleRobolectricTest {
                     hasClientSecret = false,
                 )
 
-                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok-ps")
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok-fcm")
             }
 
             val tinyBitmap = android.graphics.Bitmap.createBitmap(12, 12, android.graphics.Bitmap.Config.ARGB_8888)
@@ -1836,7 +1810,6 @@ class ExampleRobolectricTest {
                                     "sdm.devices.traits.Info" to mapOf("customName" to "Front Doorbell"),
                                     "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
                                     "sdm.devices.traits.CameraEventImage" to emptyMap(),
-                                    "sdm.devices.traits.Connectivity" to mapOf("status" to "OFFLINE"),
                                 ),
                             )
                         )
@@ -1860,116 +1833,53 @@ class ExampleRobolectricTest {
                     }
                 }
             }
-
-            val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
-                timeZone = java.util.TimeZone.getTimeZone("UTC")
-            }.format(java.util.Date())
-            val eventJson = """
-                {
-                  "timestamp": "$nowIso",
-                  "resourceUpdate": {
-                    "name": "enterprises/test-project-id/devices/door-front",
-                    "events": {
-                      "sdm.devices.events.DoorbellChime.Chime": {
-                        "eventId": "evt-chime-55"
-                      }
-                    }
-                  }
-                }
-            """.trimIndent()
-            val encoded = android.util.Base64.encodeToString(
-                eventJson.toByteArray(Charsets.UTF_8),
-                android.util.Base64.NO_WRAP,
-            )
-            val ackedIds = mutableListOf<String>()
-            val fakePubSub = object : com.example.data.remote.PubSubApiService {
-                override suspend fun pull(
-                    bearerToken: String,
-                    subscriptionPath: String,
-                    body: com.example.data.remote.PubSubPullRequest,
-                ): com.example.data.remote.PubSubPullResponse {
-                    assertEquals("projects/p1/subscriptions/doorbell-sub", subscriptionPath)
-                    return com.example.data.remote.PubSubPullResponse(
-                        receivedMessages = listOf(
-                            com.example.data.remote.PubSubReceivedMessageDto(
-                                ackId = "ack-55",
-                                message = com.example.data.remote.PubSubMessageDto(
-                                    data = encoded,
-                                    messageId = "msg-55",
-                                    publishTime = nowIso,
-                                ),
-                            )
-                        )
-                    )
-                }
-
-                override suspend fun acknowledge(
-                    bearerToken: String,
-                    subscriptionPath: String,
-                    body: com.example.data.remote.PubSubAckRequest,
-                ) {
-                    ackedIds.addAll(body.ackIds)
-                }
-            }
-
             val repo = NestCameraRepository(
                 sdmApi = sdmApi,
                 oAuthManager = oauthManager,
                 cameraDao = db.cachedCameraDao(),
                 prefsStore = prefsStore,
-                pubSubApi = fakePubSub,
                 snapshotFetcher = { _, _ -> pngBytes },
             )
+            assertTrue(repo.fetchNestCameraDevices("tok-fcm").isSuccess)
 
-            var alertedCameraName: String? = null
-            var alertedCameraId: String? = null
-            var alertedSnapshot: android.graphics.Bitmap? = null
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
+            var alertedName: String? = null
+            var alertedId: String? = null
+            var alertedBitmap: android.graphics.Bitmap? = null
+            val nowMs = System.currentTimeMillis()
+
+            val handled = com.example.notifications.NestFirebaseMessagingService.processIncomingPushData(
+                app = app,
+                data = mapOf(
+                    "type" to "doorbell_chime",
+                    "deviceId" to "door-front",
+                    "eventId" to "evt-chime-55",
+                    "timestampMs" to nowMs.toString(),
+                    "dedupKey" to "dedup-owned-55",
+                ),
+                nowEpochMs = nowMs,
                 prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-                onDoorbellChimeAlert = { name, id, bmp ->
-                    alertedCameraName = name
-                    alertedCameraId = id
-                    alertedSnapshot = bmp
+                cameraRepository = repo,
+                notifyFn = { name, id, bmp ->
+                    alertedName = name
+                    alertedId = id
+                    alertedBitmap = bmp
                 },
             )
 
-            // Wait for cached cameras to sync first
-            val camDeadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < camDeadline && vm.uiState.value.cameras.isEmpty()) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(java.time.Duration.ofMillis(20))
-                Thread.sleep(10)
-            }
-
-            vm.testPubSubConnection()
-
-            val alertDeadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < alertDeadline && alertedCameraName == null) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(java.time.Duration.ofMillis(20))
-                Thread.sleep(10)
-            }
-
-            assertEquals("Front Doorbell", alertedCameraName)
-            assertEquals("door-front", alertedCameraId)
-            assertTrue(alertedSnapshot != null)
-            assertEquals(listOf("ack-55"), ackedIds)
-            assertTrue(vm.uiState.value.pubSubStatusMessage?.contains("Connected to Pub/Sub") == true)
+            assertTrue(handled)
+            assertEquals("Front Doorbell", alertedName)
+            assertEquals("door-front", alertedId)
+            assertTrue(alertedBitmap != null)
         } finally {
-            rtspManager.release()
-            webRtcEngine.closeAllSessions()
             db.close()
         }
     }
 
     @Test
-    fun `viewModel ignores PubSub chime for camera not owned by signed-in user`() = runTest {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+    fun `fcmPushService drops alert for unowned camera, signed-out user, disabled alerts, or stale payload`() = runTest {
+        com.example.notifications.DoorbellAlertDeduplicator.clearForTest()
+        val app = ApplicationProvider.getApplicationContext<NestInstantApp>()
+        val db = Room.inMemoryDatabaseBuilder(app, NestInstantDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         val sessionFlow = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(
@@ -1980,15 +1890,12 @@ class ExampleRobolectricTest {
                 accountEmail = "userA@example.com",
             )
         )
-        val emailFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>("userA@example.com")
-        val prefsStore = object : TokenAndPrefsStore(context, defaultPubSubMonitorEnabled = false) {
+        val prefsStore = object : TokenAndPrefsStore(app) {
             override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
-            override val verifiedAccountEmailFlow: kotlinx.coroutines.flow.Flow<String?> = emailFlow
+            override suspend fun getAuthSession(): AuthSession? = sessionFlow.value
         }
-        val rtspManager = RtspPlayerManager(context)
-        val webRtcEngine = WebRtcEngine(context)
         try {
-            prefsStore.updatePubSubSubscription("projects/p1/subscriptions/shared-sub")
+            prefsStore.updateDoorbellAlertsEnabled(true)
             val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
                 override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
                     projectId = "test-project-id",
@@ -2010,7 +1917,7 @@ class ExampleRobolectricTest {
                                 traits = mapOf(
                                     "sdm.devices.traits.Info" to mapOf("customName" to "User A Door"),
                                     "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
-                                    "sdm.devices.traits.Connectivity" to mapOf("status" to "OFFLINE"),
+                                    "sdm.devices.traits.CameraEventImage" to emptyMap(),
                                 ),
                             )
                         )
@@ -2028,95 +1935,90 @@ class ExampleRobolectricTest {
                     return ExecuteCommandResponse()
                 }
             }
-
-            val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
-                timeZone = java.util.TimeZone.getTimeZone("UTC")
-            }.format(java.util.Date())
-            val otherUserEventJson = """
-                {
-                  "timestamp": "$nowIso",
-                  "resourceUpdate": {
-                    "name": "enterprises/test-project-id/devices/userB-doorbell",
-                    "events": {
-                      "sdm.devices.events.DoorbellChime.Chime": {
-                        "eventId": "evt-userB-99"
-                      }
-                    }
-                  }
-                }
-            """.trimIndent()
-            val encoded = android.util.Base64.encodeToString(
-                otherUserEventJson.toByteArray(Charsets.UTF_8),
-                android.util.Base64.NO_WRAP,
-            )
-            val fakePubSub = object : com.example.data.remote.PubSubApiService {
-                override suspend fun pull(
-                    bearerToken: String,
-                    subscriptionPath: String,
-                    body: com.example.data.remote.PubSubPullRequest,
-                ): com.example.data.remote.PubSubPullResponse {
-                    return com.example.data.remote.PubSubPullResponse(
-                        receivedMessages = listOf(
-                            com.example.data.remote.PubSubReceivedMessageDto(
-                                ackId = "ack-other-99",
-                                message = com.example.data.remote.PubSubMessageDto(
-                                    data = encoded,
-                                    messageId = "msg-other-99",
-                                    publishTime = nowIso,
-                                ),
-                            )
-                        )
-                    )
-                }
-
-                override suspend fun acknowledge(
-                    bearerToken: String,
-                    subscriptionPath: String,
-                    body: com.example.data.remote.PubSubAckRequest,
-                ) = Unit
-            }
-
             val repo = NestCameraRepository(
                 sdmApi = sdmApi,
                 oAuthManager = oauthManager,
                 cameraDao = db.cachedCameraDao(),
                 prefsStore = prefsStore,
-                pubSubApi = fakePubSub,
             )
+            assertTrue(repo.fetchNestCameraDevices("tok-other").isSuccess)
 
-            var alerted = false
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
+            var notifiedCount = 0
+            val nowMs = System.currentTimeMillis()
+
+            // 1. Unowned camera ID -> dropped without fetching snapshot
+            val foreignResult = com.example.notifications.NestFirebaseMessagingService.processIncomingPushData(
+                app = app,
+                data = mapOf(
+                    "type" to "doorbell_chime",
+                    "deviceId" to "userB-doorbell",
+                    "eventId" to "evt-foreign",
+                    "timestampMs" to nowMs.toString(),
+                    "dedupKey" to "dedup-foreign",
+                ),
+                nowEpochMs = nowMs,
                 prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-                onDoorbellChimeAlert = { _, _, _ -> alerted = true },
+                cameraRepository = repo,
+                notifyFn = { _, _, _ -> notifiedCount++ },
             )
-
-            val camDeadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < camDeadline && vm.uiState.value.cameras.isEmpty()) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(java.time.Duration.ofMillis(20))
-                Thread.sleep(10)
-            }
-
-            vm.testPubSubConnection()
-
-            val doneDeadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < doneDeadline &&
-                vm.uiState.value.pubSubStatusMessage?.contains("Connected to Pub/Sub") != true
-            ) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(java.time.Duration.ofMillis(20))
-                Thread.sleep(10)
-            }
-
-            assertFalse(alerted)
+            assertFalse(foreignResult)
             assertFalse(generateImageCalled)
+
+            // 2. Stale event -> dropped
+            val staleResult = com.example.notifications.NestFirebaseMessagingService.processIncomingPushData(
+                app = app,
+                data = mapOf(
+                    "type" to "doorbell_chime",
+                    "deviceId" to "userA-doorbell",
+                    "eventId" to "evt-stale",
+                    "timestampMs" to (nowMs - 300_000L).toString(),
+                    "dedupKey" to "dedup-stale",
+                ),
+                nowEpochMs = nowMs,
+                prefsStore = prefsStore,
+                cameraRepository = repo,
+                notifyFn = { _, _, _ -> notifiedCount++ },
+            )
+            assertFalse(staleResult)
+
+            // 3. Alerts disabled -> dropped
+            prefsStore.updateDoorbellAlertsEnabled(false)
+            val disabledResult = com.example.notifications.NestFirebaseMessagingService.processIncomingPushData(
+                app = app,
+                data = mapOf(
+                    "type" to "doorbell_chime",
+                    "deviceId" to "userA-doorbell",
+                    "eventId" to "evt-disabled",
+                    "timestampMs" to nowMs.toString(),
+                    "dedupKey" to "dedup-disabled",
+                ),
+                nowEpochMs = nowMs,
+                prefsStore = prefsStore,
+                cameraRepository = repo,
+                notifyFn = { _, _, _ -> notifiedCount++ },
+            )
+            assertFalse(disabledResult)
+
+            // 4. Signed out -> dropped
+            prefsStore.updateDoorbellAlertsEnabled(true)
+            sessionFlow.value = null
+            val signedOutResult = com.example.notifications.NestFirebaseMessagingService.processIncomingPushData(
+                app = app,
+                data = mapOf(
+                    "type" to "doorbell_chime",
+                    "deviceId" to "userA-doorbell",
+                    "eventId" to "evt-signedout",
+                    "timestampMs" to nowMs.toString(),
+                    "dedupKey" to "dedup-signedout",
+                ),
+                nowEpochMs = nowMs,
+                prefsStore = prefsStore,
+                cameraRepository = repo,
+                notifyFn = { _, _, _ -> notifiedCount++ },
+            )
+            assertFalse(signedOutResult)
+            assertEquals(0, notifiedCount)
         } finally {
-            rtspManager.release()
-            webRtcEngine.closeAllSessions()
             db.close()
         }
     }
@@ -2213,76 +2115,105 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `settingsScreen renders clean doorbell alert toggle and fallback subscription input when unconfigured`() {
-        val uiState = com.example.ui.viewmodel.NestInstantUiState(
-            configStatus = SdmConfigStatus(
-                projectId = "test-project-id",
-                clientId = "test-client-id",
-                hasClientSecret = false,
-            ),
-        )
-        var savedPath = ""
+    fun `settingsScreen shows push sign-in button when unlinked and hides it once linked`() {
+        var linkedState by mutableStateOf(false)
+        var linkClicks = 0
+        var toggledAlerts: Boolean? = null
 
         composeRule.setContent {
             NestInstantTheme {
                 com.example.ui.screens.SettingsScreen(
-                    uiState = uiState,
+                    uiState = com.example.ui.viewmodel.NestInstantUiState(
+                        configStatus = SdmConfigStatus(
+                            projectId = "test-project-id",
+                            clientId = "test-client-id",
+                            hasClientSecret = false,
+                        ),
+                        isPushAccountLinked = linkedState,
+                    ),
                     onPreferWebRtcChanged = {},
                     onMuteOnStartChanged = {},
                     onRtspBufferChanged = {},
                     onShowStreamingDiagnosticsChanged = {},
-                    onPubSubSubscriptionChanged = { savedPath = it },
+                    onDoorbellAlertsEnabledChanged = { toggledAlerts = it },
+                    onLinkPushAccount = { linkClicks++ },
                     onSignOut = {},
                     onBack = {},
                 )
             }
         }
 
-        composeRule.onNodeWithTag("pubsub_subscription_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("save_pubsub_subscription_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("switch_pubsub_monitor").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pubsub_subscription_input").assertDoesNotExist()
         composeRule.onNodeWithTag("test_pubsub_button").assertDoesNotExist()
         composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("pubsub_status_text").assertDoesNotExist()
-        assertEquals("", savedPath)
+        composeRule.onNodeWithTag("link_push_account_button").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, linkClicks)
+
+        linkedState = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("link_push_account_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("switch_doorbell_alerts").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(false, toggledAlerts)
     }
 
     @Test
-    fun `sdmConfigStatus ignores placeholder PubSub secret and exposes valid build subscription`() {
-        val placeholder = SdmConfigStatus(
-            projectId = "test-project-id",
-            clientId = "test-client-id",
-            hasClientSecret = false,
-            pubSubSubscription = "YOUR_PUBSUB_SUBSCRIPTION",
-        )
-        assertEquals("", placeholder.configuredPubSubSubscription)
-        assertTrue(!placeholder.isPubSubConfigured)
+    fun `pushRegistration toCreateMap matches firestore rules keys and caps cameraIds at 50`() {
+        val oversizedIds = (1..65).map { "cam-$it" }
+        val payload = com.example.data.model.PushRegistration(
+            id = "doc-ignored-on-create",
+            userId = "firebase-uid-1",
+            fcmToken = "fcm-tok-1",
+            cameraIds = oversizedIds,
+            alertsEnabled = true,
+            platform = "android",
+        ).toCreateMap()
 
-        val configured = placeholder.copy(
-            pubSubSubscription = "projects/my-nest-gcp/subscriptions/doorbell-sub"
+        assertEquals(
+            setOf("userId", "fcmToken", "cameraIds", "alertsEnabled", "platform", "createdAt", "updatedAt"),
+            payload.keys,
         )
-        assertEquals("projects/my-nest-gcp/subscriptions/doorbell-sub", configured.configuredPubSubSubscription)
-        assertTrue(configured.isPubSubConfigured)
+        assertFalse(payload.containsKey("id"))
+        assertEquals("android", payload["platform"])
+        assertEquals(50, (payload["cameraIds"] as List<*>).size)
     }
 
     @Test
-    fun `viewModel resolves build-configured PubSub subscription without manual preference entry`() = runTest {
+    fun `viewModel syncs push registration on sign-in and unregisters device before clearing credentials on signOut`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         val sessionFlow = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(
             AuthSession(
-                accessToken = "tok-build-ps",
-                refreshToken = "ref-build-ps",
+                accessToken = "tok-push",
+                refreshToken = "ref-push",
                 expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
                 accountEmail = "resident@example.com",
             )
         )
-        val emailFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>("resident@example.com")
-        val prefsStore = object : TokenAndPrefsStore(context, defaultPubSubMonitorEnabled = false) {
+        val events = mutableListOf<String>()
+        val prefsStore = object : TokenAndPrefsStore(context) {
             override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
-            override val verifiedAccountEmailFlow: kotlinx.coroutines.flow.Flow<String?> = emailFlow
+        }
+        val pushSignedInFlow = kotlinx.coroutines.flow.MutableStateFlow(true)
+        var syncedCameraIds: List<String>? = null
+        val fakeRegistrar = object : com.example.data.repository.PushRegistrar {
+            override fun observeIsPushSignedIn(): kotlinx.coroutines.flow.Flow<Boolean> = pushSignedInFlow
+            override fun isPushSignedIn(): Boolean = pushSignedInFlow.value
+            override suspend fun syncRegistration(
+                cameraIds: List<String>,
+                alertsEnabled: Boolean,
+                explicitToken: String?,
+            ): Result<Unit> {
+                syncedCameraIds = cameraIds
+                events.add("syncRegistration")
+                return Result.success(Unit)
+            }
+
+            override suspend fun unregisterCurrentDevice(): Result<Unit> {
+                events.add("unregisterCurrentDevice")
+                return Result.success(Unit)
+            }
         }
         val rtspManager = RtspPlayerManager(context)
         val webRtcEngine = WebRtcEngine(context)
@@ -2292,36 +2223,43 @@ class ExampleRobolectricTest {
                     projectId = "test-project-id",
                     clientId = "test-client-id",
                     hasClientSecret = false,
-                    pubSubSubscription = "projects/build-gcp/subscriptions/nest-doorbell",
                 )
 
-                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok-build-ps")
-            }
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok-push")
 
-            var pulledSubPath: String? = null
-            val fakePubSub = object : com.example.data.remote.PubSubApiService {
-                override suspend fun pull(
-                    bearerToken: String,
-                    subscriptionPath: String,
-                    body: com.example.data.remote.PubSubPullRequest,
-                ): com.example.data.remote.PubSubPullResponse {
-                    pulledSubPath = subscriptionPath
-                    return com.example.data.remote.PubSubPullResponse(receivedMessages = emptyList())
+                override suspend fun clearCredentialState(context: Context) {
+                    events.add("clearCredentialState")
+                    sessionFlow.value = null
                 }
-
-                override suspend fun acknowledge(
-                    bearerToken: String,
-                    subscriptionPath: String,
-                    body: com.example.data.remote.PubSubAckRequest,
-                ) = Unit
             }
+            val sdmApi = object : SdmApiService {
+                override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse =
+                    SdmDevicesResponse(
+                        devices = listOf(
+                            SdmDeviceDto(
+                                name = "enterprises/test-project-id/devices/door-1",
+                                type = "sdm.devices.types.DOORBELL",
+                                traits = mapOf(
+                                    "sdm.devices.traits.Info" to mapOf("customName" to "Front Doorbell"),
+                                    "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                                    "sdm.devices.traits.Connectivity" to mapOf("status" to "OFFLINE"),
+                                ),
+                            )
+                        )
+                    )
 
+                override suspend fun executeCommand(
+                    bearerToken: String,
+                    projectId: String,
+                    deviceId: String,
+                    body: ExecuteCommandRequest,
+                ): ExecuteCommandResponse = ExecuteCommandResponse()
+            }
             val repo = NestCameraRepository(
-                sdmApi = FakeSdmApiService(),
+                sdmApi = sdmApi,
                 oAuthManager = oauthManager,
                 cameraDao = db.cachedCameraDao(),
                 prefsStore = prefsStore,
-                pubSubApi = fakePubSub,
             )
 
             val vm = com.example.ui.viewmodel.NestInstantViewModel(
@@ -2330,71 +2268,39 @@ class ExampleRobolectricTest {
                 prefsStore = prefsStore,
                 webRtcEngine = webRtcEngine,
                 rtspPlayerManager = rtspManager,
+                pushRegistrar = fakeRegistrar,
             )
 
-            assertEquals(
-                "projects/build-gcp/subscriptions/nest-doorbell",
-                vm.uiState.value.effectivePubSubSubscription,
-            )
+            val syncDeadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < syncDeadline && syncedCameraIds?.contains("door-1") != true) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(20))
+                Thread.sleep(10)
+            }
+            assertEquals(listOf("door-1"), syncedCameraIds)
 
-            vm.testPubSubConnection()
+            vm.signOut(context)
 
-            val deadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < deadline &&
-                (pulledSubPath == null ||
-                    vm.uiState.value.pubSubStatusMessage?.contains("Connected to Pub/Sub") != true)
+            val signOutDeadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < signOutDeadline &&
+                (vm.uiState.value.authStatus != com.example.ui.viewmodel.AuthStatus.SIGNED_OUT ||
+                    vm.uiState.value.cameras.isNotEmpty())
             ) {
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
                     .idleFor(java.time.Duration.ofMillis(20))
                 Thread.sleep(10)
             }
 
-            assertEquals("projects/build-gcp/subscriptions/nest-doorbell", pulledSubPath)
-            assertTrue(
-                "Expected Connected status, got ${vm.uiState.value.pubSubStatusMessage}",
-                vm.uiState.value.pubSubStatusMessage?.contains("Connected to Pub/Sub") == true,
-            )
+            val unregisterIdx = events.indexOf("unregisterCurrentDevice")
+            val clearCredIdx = events.indexOf("clearCredentialState")
+            assertTrue("Expected unregisterCurrentDevice before clearCredentialState: $events", unregisterIdx in 0 until clearCredIdx)
+            assertEquals(com.example.ui.viewmodel.AuthStatus.SIGNED_OUT, vm.uiState.value.authStatus)
+            assertTrue(vm.uiState.value.cameras.isEmpty())
         } finally {
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
         }
-    }
-
-    @Test
-    fun `settingsScreen hides manual PubSub input and debug rows when configured via build secret`() {
-        val uiState = com.example.ui.viewmodel.NestInstantUiState(
-            configStatus = SdmConfigStatus(
-                projectId = "test-project-id",
-                clientId = "test-client-id",
-                hasClientSecret = false,
-                pubSubSubscription = "projects/build-gcp/subscriptions/nest-doorbell",
-            ),
-            pubSubStatusMessage = "Listening for live Pub/Sub doorbell events",
-        )
-        var toggled = false
-
-        composeRule.setContent {
-            NestInstantTheme {
-                com.example.ui.screens.SettingsScreen(
-                    uiState = uiState,
-                    onPreferWebRtcChanged = {},
-                    onMuteOnStartChanged = {},
-                    onRtspBufferChanged = {},
-                    onShowStreamingDiagnosticsChanged = {},
-                    onPubSubMonitorEnabledChanged = { toggled = it },
-                    onSignOut = {},
-                    onBack = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithTag("pubsub_subscription_input").assertDoesNotExist()
-        composeRule.onNodeWithTag("pubsub_build_configured_row").assertDoesNotExist()
-        composeRule.onNodeWithTag("test_pubsub_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("switch_pubsub_monitor").performScrollTo().assertIsDisplayed().performClick()
-        assertTrue(toggled)
     }
 
     private class FakeSdmApiService : SdmApiService {

@@ -6,8 +6,10 @@ import com.example.data.local.NestInstantDatabase
 import com.example.data.local.TokenAndPrefsStore
 import com.example.data.remote.NetworkModule
 import com.example.data.repository.NestCameraRepository
+import com.example.data.repository.PushRegistrationRepository
 import com.example.streaming.RtspPlayerManager
 import com.example.streaming.WebRtcEngine
+import com.google.firebase.FirebaseApp
 
 class NestInstantApp : Application() {
 
@@ -17,6 +19,8 @@ class NestInstantApp : Application() {
         private set
     lateinit var cameraRepository: NestCameraRepository
         private set
+    lateinit var pushRegistrationRepository: PushRegistrationRepository
+        private set
     lateinit var webRtcEngine: WebRtcEngine
         private set
     lateinit var rtspPlayerManager: RtspPlayerManager
@@ -24,6 +28,9 @@ class NestInstantApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            runCatching { FirebaseApp.initializeApp(this) }
+        }
         com.example.notifications.DoorbellNotificationHelper.ensureNotificationChannels(this)
         prefsStore = TokenAndPrefsStore(this)
         oAuthManager = NestOAuthManager(prefsStore, NetworkModule.oAuthApi)
@@ -32,6 +39,10 @@ class NestInstantApp : Application() {
             sdmApi = NetworkModule.sdmApi,
             oAuthManager = oAuthManager,
             cameraDao = db.cachedCameraDao(),
+            prefsStore = prefsStore,
+        )
+        pushRegistrationRepository = PushRegistrationRepository(
+            context = this,
             prefsStore = prefsStore,
         )
         webRtcEngine = WebRtcEngine(this).apply {

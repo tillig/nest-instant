@@ -1,0 +1,196 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { createRelayHandler } = require("../src/handler");
+
+function createMockReq(method, url, bodyObj) {
+  const emitter = new EventEmitter();
+  emitter.method = method;
+  emitter.url = url;
+  process.nextTick(() => {
+    if (bodyObj !== undefined) {
+      const payload = typeof bodyObj === "string" ? bodyObj : JSON.stringify(bodyObj);
+      emitter.emit("data", Buffer.from(payload, "utf8"));
+    }
+    emitter.emit("end");
+  });
+  return emitter;
+}
+
+function createMockRes() {
+  return {
+    statusCode: null,
+    headers: {},
+    body: "",
+    writeHead(status, headers = {}) {
+      this.statusCode = status;
+      this.headers = headers;
+      return this;
+    },
+    end(chunk = "") {
+      this.body += chunk;
+    },
+  };
+}
+
+function makePushBody(sdmEventObj, messageId = "msg-1", publishTime = "2026-12-02T20:00:00.000Z") {
+  const encoded = Buffer.from(JSON.stringify(sdmEventObj), "utf8").toString("base64");
+  return {
+    message: {
+      data: encoded,
+      messageId,
+      publishTime,
+    },
+  };
+}
+
+test("GET /health returns 200 ok", async () => {
+  const handler = createRelayHandler({ db: {}, messaging: {} });
+  const req = createMockReq("GET", "/health");
+  const res = createMockRes();
+  await handler(req, res);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(JSON.parse(res.body), { status: "ok" });
+});
+
+test("POST /pubsub-push acknowledges non-chime motion events without querying Firestore", async () => {
+  let queried = false;
+  const handler = createRelayHandler({
+    db: {
+      collection() {
+        queried = true;
+        throw new Error("Should not query");
+      },
+    },
+    messaging: {},
+  });
+
+  const body = makePushBody({
+    timestamp: "2026-12-02T20:00:00.000Z",
+    resourceUpdate: {
+      name: "enterprises/p1/devices/door-1",
+      events: {
+        "sdm.devices.events.CameraMotion.Motion": { eventId: "evt-m1" },
+      },
+    },
+  });
+
+  const res = createMockRes();
+  await handler(createMockReq("POST", "/pubsub-push", body), res);
+  assert.equal(res.statusCode, 204);
+  assert.equal(queried, false);
+});
+
+test("POST /pubsub-push drops stale chime events older than 120 seconds", async () => {
+  let queried = false;
+  const nowMs = Date.parse("2026-12-02T20:05:00.000Z");
+  const handler = createRelayHandler({
+    nowFn: () => nowMs,
+    db: {
+      collection() {
+        queried = true;
+        throw new Error("Should not query");
+      },
+    },
+    messaging: {},
+  });
+
+  const body = makePushBody({
+    timestamp: "2026-12-02T20:00:00.000Z", // 5 minutes old
+    resourceUpdate: {
+      name: "enterprises/p1/devices/door-1",
+      events: {
+        "sdm.devices.events.DoorbellChime.Chime": { eventId: "evt-old" },
+      },
+    },
+  });
+
+  const res = createMockRes();
+  await handler(createMockReq("POST", "/pubsub-push", body), res);
+  assert.equal(res.statusCode, 204);
+  assert.equal(queried, false);
+});
+
+test("POST /pubsub-push fans out high-priority data FCM only to enabled owners and cleans dead tokens", async () => {
+  const deletedDocIds = [];
+  let sentPayload = null;
+  let capturedWhere = null;
+
+  const mockDocs = [
+    {
+      data: () => ({ fcmToken: "token-alice-1", alertsEnabled: true }),
+      ref: { id: "doc1", async delete() { deletedDocIds.push("doc1"); } },
+    },
+    {
+      data: () => ({ fcmToken: "token-paused", alertsEnabled: false }),
+      ref: { id: "doc2", async delete() { deletedDocIds.push("doc2"); } },
+    },
+    {
+      data: () => ({ fcmToken: "token-dead-1", alertsEnabled: true }),
+      ref: { id: "doc3", async delete() { deletedDocIds.push("doc3"); } },
+    },
+  ];
+
+  const db = {
+    collection(name) {
+      assert.equal(name, "pushRegistrations");
+      return {
+        where(field, op, value) {
+          capturedWhere = [field, op, value];
+          return {
+            async get() {
+              return { docs: mockDocs };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const messaging = {
+    async sendEachForMulticast(msg) {
+      sentPayload = msg;
+      return {
+        responses: [
+          { success: true },
+          { success: false, error: { code: "messaging/registration-token-not-registered" } },
+        ],
+      };
+    },
+  };
+
+  const nowMs = Date.parse("2026-12-02T20:00:05.000Z");
+  const handler = createRelayHandler({
+    nowFn: () => nowMs,
+    db,
+    messaging,
+  });
+
+  const body = makePushBody({
+    timestamp: "2026-12-02T20:00:00.000Z",
+    resourceUpdate: {
+      name: "enterprises/p1/devices/door-front-99",
+      events: {
+        "sdm.devices.events.DoorbellChime.Chime": { eventId: "evt-live-99" },
+      },
+    },
+  }, "pubsub-msg-99");
+
+  const res = createMockRes();
+  await handler(createMockReq("POST", "/pubsub-push", body), res);
+
+  assert.equal(res.statusCode, 204);
+  assert.deepEqual(capturedWhere, ["cameraIds", "array-contains", "door-front-99"]);
+  assert.deepEqual(sentPayload.tokens, ["token-alice-1", "token-dead-1"]);
+  assert.equal(sentPayload.android.priority, "high");
+  assert.deepEqual(sentPayload.data, {
+    type: "doorbell_chime",
+    deviceId: "door-front-99",
+    eventId: "evt-live-99",
+    timestampMs: String(Date.parse("2026-12-02T20:00:00.000Z")),
+    dedupKey: "pubsub-msg-99",
+  });
+  assert.deepEqual(deletedDocIds, ["doc3"]);
+});

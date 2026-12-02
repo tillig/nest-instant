@@ -13,15 +13,12 @@ import com.example.data.security.KeystoreCrypto
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.UUID
 
 private val Context.nestInstantDataStore by preferencesDataStore(name = "nestinstant_prefs")
 
 open class TokenAndPrefsStore(
     private val context: Context,
-    private val defaultPubSubMonitorEnabled: Boolean =
-        com.example.notifications.NestPubSubEventParser.isValidSubscriptionPath(
-            com.example.BuildConfig.NEST_PUBSUB_SUBSCRIPTION
-        ),
 ) {
 
     private object Keys {
@@ -39,8 +36,9 @@ open class TokenAndPrefsStore(
         val PINNED_CAMERA_ID = stringPreferencesKey("pinned_camera_id")
         val SHOW_STREAMING_DIAGNOSTICS = booleanPreferencesKey("show_streaming_diagnostics")
         val NOTIFICATION_PROMPT_SHOWN = booleanPreferencesKey("notification_prompt_shown")
-        val PUBSUB_SUBSCRIPTION = stringPreferencesKey("pubsub_subscription")
-        val PUBSUB_MONITOR_ENABLED = booleanPreferencesKey("pubsub_monitor_enabled")
+        val DOORBELL_ALERTS_ENABLED = booleanPreferencesKey("doorbell_alerts_enabled")
+        val FCM_TOKEN = stringPreferencesKey("fcm_token")
+        val DEVICE_INSTALL_ID = stringPreferencesKey("device_install_id")
     }
 
     open val preferencesFlow: Flow<AppPreferences> = context.nestInstantDataStore.data.map { prefs ->
@@ -51,8 +49,7 @@ open class TokenAndPrefsStore(
             pinnedCameraId = prefs[Keys.PINNED_CAMERA_ID]?.takeIf { it.isNotBlank() },
             showStreamingDiagnostics = prefs[Keys.SHOW_STREAMING_DIAGNOSTICS] ?: false,
             notificationPromptShown = prefs[Keys.NOTIFICATION_PROMPT_SHOWN] ?: false,
-            pubSubSubscription = prefs[Keys.PUBSUB_SUBSCRIPTION].orEmpty(),
-            pubSubMonitorEnabled = prefs[Keys.PUBSUB_MONITOR_ENABLED] ?: defaultPubSubMonitorEnabled,
+            doorbellAlertsEnabled = prefs[Keys.DOORBELL_ALERTS_ENABLED] ?: true,
         )
     }
 
@@ -81,7 +78,7 @@ open class TokenAndPrefsStore(
         KeystoreCrypto.decrypt(prefs[Keys.ENC_ACCOUNT_EMAIL].orEmpty()).takeIf { it.isNotBlank() }
     }
 
-    suspend fun getAuthSession(): AuthSession? = authSessionFlow.first()
+    open suspend fun getAuthSession(): AuthSession? = authSessionFlow.first()
 
     suspend fun getVerifiedAccountEmail(): String? = verifiedAccountEmailFlow.first()
 
@@ -164,12 +161,26 @@ open class TokenAndPrefsStore(
         context.nestInstantDataStore.edit { it[Keys.NOTIFICATION_PROMPT_SHOWN] = true }
     }
 
-    suspend fun updatePubSubSubscription(subscription: String) {
-        val cleaned = subscription.trim().trimStart('/')
-        context.nestInstantDataStore.edit { it[Keys.PUBSUB_SUBSCRIPTION] = cleaned }
+    suspend fun updateDoorbellAlertsEnabled(enabled: Boolean) {
+        context.nestInstantDataStore.edit { it[Keys.DOORBELL_ALERTS_ENABLED] = enabled }
     }
 
-    suspend fun updatePubSubMonitorEnabled(enabled: Boolean) {
-        context.nestInstantDataStore.edit { it[Keys.PUBSUB_MONITOR_ENABLED] = enabled }
+    suspend fun saveFcmToken(token: String) {
+        val cleaned = token.trim()
+        if (cleaned.isNotBlank()) {
+            context.nestInstantDataStore.edit { it[Keys.FCM_TOKEN] = cleaned }
+        }
+    }
+
+    suspend fun getSavedFcmToken(): String? {
+        return context.nestInstantDataStore.data.first()[Keys.FCM_TOKEN]?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun getOrCreateDeviceInstallId(): String {
+        val existing = context.nestInstantDataStore.data.first()[Keys.DEVICE_INSTALL_ID]
+        if (!existing.isNullOrBlank()) return existing
+        val generated = UUID.randomUUID().toString().replace("-", "")
+        context.nestInstantDataStore.edit { it[Keys.DEVICE_INSTALL_ID] = generated }
+        return generated
     }
 }

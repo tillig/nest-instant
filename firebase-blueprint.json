@@ -1,0 +1,59 @@
+{
+  "entities": {
+    "PushRegistration": {
+      "title": "PushRegistration",
+      "description": "FCM push notification registration and owned Nest camera IDs for an authenticated user's Android device.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the device owner."
+        },
+        "fcmToken": {
+          "type": "string",
+          "description": "Firebase Cloud Messaging device registration token."
+        },
+        "cameraIds": {
+          "type": "array",
+          "description": "Bounded list of Google Nest SDM camera/doorbell device IDs owned by this user."
+        },
+        "alertsEnabled": {
+          "type": "boolean",
+          "description": "Whether doorbell push alerts are enabled on this device."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android"],
+          "description": "Client platform identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every write via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "fcmToken",
+        "cameraIds",
+        "alertsEnabled",
+        "platform",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/pushRegistrations/{registrationId}": {
+      "schema": {
+        "$ref": "#/entities/PushRegistration"
+      },
+      "description": "Authenticated device push registrations mapping user-owned Nest camera IDs to FCM device tokens."
+    }
+  }
+}

@@ -1,7 +1,6 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
@@ -19,11 +18,13 @@ import com.example.data.model.SdmConfigStatus
 import com.example.data.model.StreamProtocol
 import com.example.data.model.StreamState
 import com.example.data.repository.NestCameraRepository
+import com.example.data.repository.PushRegistrar
 import com.example.data.repository.SdmRateLimitException
-import com.example.notifications.DoorbellNotificationHelper
-import com.example.notifications.NestPubSubEventParser
 import com.example.streaming.RtspPlayerManager
 import com.example.streaming.WebRtcEngine
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import retrofit2.HttpException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -63,15 +64,22 @@ data class NestInstantUiState(
     val verifiedAccountEmail: String? = null,
     val tokenExpiresAtEpochMs: Long? = null,
     val instantDoorbellPendingCameraId: String? = null,
-    val pubSubStatusMessage: String? = null,
-    val isTestingPubSub: Boolean = false,
+    val isPushAccountLinked: Boolean = false,
+    val isLinkingPushAccount: Boolean = false,
+    val pushSyncError: String? = null,
 ) {
-    val effectivePubSubSubscription: String
-        get() = preferences.pubSubSubscription
-            .ifBlank { configStatus.configuredPubSubSubscription }
-            .let { NestPubSubEventParser.normalizeSubscriptionPath(it) }
-
     fun streamStateFor(cameraId: String): StreamState = streamStates[cameraId] ?: StreamState.Idle
+}
+
+private object NoOpPushRegistrar : PushRegistrar {
+    override fun observeIsPushSignedIn(): Flow<Boolean> = flowOf(false)
+    override fun isPushSignedIn(): Boolean = false
+    override suspend fun syncRegistration(
+        cameraIds: List<String>,
+        alertsEnabled: Boolean,
+        explicitToken: String?,
+    ): Result<Unit> = Result.success(Unit)
+    override suspend fun unregisterCurrentDevice(): Result<Unit> = Result.success(Unit)
 }
 
 class NestInstantViewModel(
@@ -80,15 +88,18 @@ class NestInstantViewModel(
     private val prefsStore: TokenAndPrefsStore,
     val webRtcEngine: WebRtcEngine,
     val rtspPlayerManager: RtspPlayerManager,
+    private val pushRegistrar: PushRegistrar = NoOpPushRegistrar,
     private val streamFirstFrameTimeoutMs: Long = DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS,
     private val streamStaggerMs: Long = DEFAULT_STREAM_STAGGER_MS,
     private val rateLimitBaseDelayMs: Long = DEFAULT_RATE_LIMIT_BASE_DELAY_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val onDoorbellChimeAlert: (cameraName: String, cameraId: String, snapshot: Bitmap?) -> Unit = { _, _, _ -> },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        NestInstantUiState(configStatus = oAuthManager.getConfigStatus())
+        NestInstantUiState(
+            configStatus = oAuthManager.getConfigStatus(),
+            isPushAccountLinked = pushRegistrar.isPushSignedIn(),
+        )
     )
     val uiState: StateFlow<NestInstantUiState> = _uiState.asStateFlow()
 
@@ -104,10 +115,8 @@ class NestInstantViewModel(
     private val retryCounts = ConcurrentHashMap<String, Int>()
     private val rateLimitRetryCounts = ConcurrentHashMap<String, Int>()
     private val startTimestamps = ConcurrentHashMap<String, Long>()
-    private val seenPubSubEventKeys = LinkedHashSet<String>()
 
-    private var pubSubMonitorJob: Job? = null
-    private var activePubSubSubscriptionKey: String? = null
+    private var pushSyncJob: Job? = null
     private var autoConnectAttempted = false
 
     @Volatile
@@ -150,7 +159,7 @@ class NestInstantViewModel(
                     if (!wasSignedIn) {
                         refreshCameras(silent = false)
                     }
-                    maybeSyncPubSubMonitor()
+                    syncPushRegistrationIfReady()
                 }
             }
         }
@@ -164,7 +173,16 @@ class NestInstantViewModel(
         viewModelScope.launch {
             prefsStore.preferencesFlow.collect { prefs ->
                 _uiState.update { it.copy(preferences = prefs) }
-                maybeSyncPubSubMonitor()
+                syncPushRegistrationIfReady()
+            }
+        }
+
+        viewModelScope.launch {
+            pushRegistrar.observeIsPushSignedIn().collect { linked ->
+                _uiState.update { it.copy(isPushAccountLinked = linked) }
+                if (linked) {
+                    syncPushRegistrationIfReady()
+                }
             }
         }
     }
@@ -173,6 +191,7 @@ class NestInstantViewModel(
         viewModelScope.launch {
             cameraRepository.observeCameras().collect { cameras ->
                 _uiState.update { it.copy(cameras = cameras) }
+                syncPushRegistrationIfReady()
                 val state = _uiState.value
                 if (isAppInForeground &&
                     state.authStatus == AuthStatus.SIGNED_IN &&
@@ -206,7 +225,7 @@ class NestInstantViewModel(
         val state = _uiState.value
         if (state.authStatus != AuthStatus.SIGNED_IN) return
 
-        maybeSyncPubSubMonitor()
+        syncPushRegistrationIfReady()
 
         val toRestore = pausedCameraIdsForSleep
         pausedCameraIdsForSleep = emptySet()
@@ -240,7 +259,6 @@ class NestInstantViewModel(
     ) {
         if (isChangingConfigurations || isInPipMode) return
         isAppInForeground = false
-        stopPubSubMonitor()
 
         val activeOrErrorIds = _uiState.value.streamStates.entries
             .filter { (_, st) ->
@@ -265,7 +283,7 @@ class NestInstantViewModel(
             return
         }
         viewModelScope.launch {
-            val result = oAuthManager.identifyGoogleAccount(activityContext, silentOnly = true)
+            val result = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = true)
             if (result is CredentialCheckResult.Verified) {
                 _uiState.update { it.copy(verifiedAccountEmail = result.account.email) }
                 oAuthManager.launchNestPartnerAuth(activityContext, loginHint = result.account.email)
@@ -282,10 +300,11 @@ class NestInstantViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(authError = null, isCheckingCredential = true) }
             val existingEmail = _uiState.value.verifiedAccountEmail
-            val loginHint = if (!existingEmail.isNullOrBlank()) {
+            val needsFirebaseAuth = !pushRegistrar.isPushSignedIn()
+            val loginHint = if (!existingEmail.isNullOrBlank() && !needsFirebaseAuth) {
                 existingEmail
             } else {
-                when (val cred = oAuthManager.identifyGoogleAccount(activityContext, silentOnly = false)) {
+                when (val cred = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = false)) {
                     is CredentialCheckResult.Verified -> {
                         _uiState.update { it.copy(verifiedAccountEmail = cred.account.email) }
                         cred.account.email
@@ -296,7 +315,7 @@ class NestInstantViewModel(
                     }
                     is CredentialCheckResult.Unavailable -> {
                         // Gracefully fall back to direct Chrome Custom Tabs OAuth2 PKCE
-                        null
+                        existingEmail
                     }
                 }
             }
@@ -305,6 +324,35 @@ class NestInstantViewModel(
             oAuthManager.launchNestPartnerAuth(activityContext, loginHint = loginHint).onFailure { err ->
                 _uiState.update {
                     it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
+                }
+            }
+        }
+    }
+
+    fun linkGoogleAccountForPush(activityContext: Context) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLinkingPushAccount = true, pushSyncError = null) }
+            when (val res = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = false)) {
+                is CredentialCheckResult.Verified -> {
+                    _uiState.update {
+                        it.copy(
+                            isLinkingPushAccount = false,
+                            verifiedAccountEmail = res.account.email,
+                            pushSyncError = null,
+                        )
+                    }
+                    syncPushRegistrationIfReady()
+                }
+                CredentialCheckResult.Cancelled -> {
+                    _uiState.update { it.copy(isLinkingPushAccount = false) }
+                }
+                is CredentialCheckResult.Unavailable -> {
+                    _uiState.update {
+                        it.copy(
+                            isLinkingPushAccount = false,
+                            pushSyncError = res.reason,
+                        )
+                    }
                 }
             }
         }
@@ -1161,186 +1209,36 @@ class NestInstantViewModel(
         viewModelScope.launch { prefsStore.markNotificationPromptShown() }
     }
 
-    fun updatePubSubSubscription(subscription: String) {
-        val normalized = NestPubSubEventParser.normalizeSubscriptionPath(subscription)
+    fun updateDoorbellAlertsEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            prefsStore.updatePubSubSubscription(normalized)
-            _uiState.update { it.copy(pubSubStatusMessage = null) }
+            prefsStore.updateDoorbellAlertsEnabled(enabled)
         }
     }
 
-    fun updatePubSubMonitorEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsStore.updatePubSubMonitorEnabled(enabled)
-            if (!enabled) {
-                stopPubSubMonitor()
-                _uiState.update { it.copy(pubSubStatusMessage = "Live Pub/Sub alerts paused.") }
-            }
-        }
-    }
-
-    fun testPubSubConnection() {
-        val sub = _uiState.value.effectivePubSubSubscription
-        if (!NestPubSubEventParser.isValidSubscriptionPath(sub)) {
-            _uiState.update {
-                it.copy(
-                    pubSubStatusMessage = "Configure NEST_PUBSUB_SUBSCRIPTION or enter a subscription like projects/<project-id>/subscriptions/<sub-name>."
-                )
-            }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isTestingPubSub = true,
-                    pubSubStatusMessage = "Testing Google Cloud Pub/Sub connection…",
-                )
-            }
-            val result = withContext(ioDispatcher) {
-                cameraRepository.pullPubSubMessages(subscriptionPath = sub, returnImmediately = true)
-            }
-            result.onSuccess { messages ->
-                if (messages.isNotEmpty()) {
-                    val ackIds = messages.mapNotNull { it.ackId?.takeIf(String::isNotBlank) }
-                    withContext(ioDispatcher) {
-                        cameraRepository.acknowledgePubSubMessages(sub, ackIds)
-                    }
-                    messages.forEach { processPubSubMessage(it) }
-                }
-                _uiState.update {
-                    it.copy(
-                        isTestingPubSub = false,
-                        pubSubStatusMessage = "Connected to Pub/Sub · Pulled ${messages.size} pending message(s).",
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isTestingPubSub = false,
-                        pubSubStatusMessage = mapPubSubErrorMessage(err),
-                    )
-                }
-            }
-        }
-    }
-
-    private fun maybeSyncPubSubMonitor() {
+    private fun syncPushRegistrationIfReady() {
         val state = _uiState.value
-        val normalizedSub = state.effectivePubSubSubscription
-        val shouldRun = isAppInForeground &&
-            state.authStatus == AuthStatus.SIGNED_IN &&
-            state.preferences.pubSubMonitorEnabled &&
-            NestPubSubEventParser.isValidSubscriptionPath(normalizedSub)
-
-        if (!shouldRun) {
-            stopPubSubMonitor()
-            if (state.authStatus == AuthStatus.SIGNED_IN &&
-                state.preferences.pubSubMonitorEnabled &&
-                normalizedSub.isBlank()
-            ) {
-                _uiState.update {
-                    it.copy(
-                        pubSubStatusMessage = "Configure NEST_PUBSUB_SUBSCRIPTION or enter a Pub/Sub subscription path to start listening."
-                    )
-                }
-            }
+        if (state.authStatus != AuthStatus.SIGNED_IN || !pushRegistrar.isPushSignedIn()) {
             return
         }
+        val cameraIds = state.cameras.map { it.id }
+        val alertsEnabled = state.preferences.doorbellAlertsEnabled
 
-        if (pubSubMonitorJob?.isActive == true && activePubSubSubscriptionKey == normalizedSub) {
-            return
-        }
-
-        stopPubSubMonitor()
-        activePubSubSubscriptionKey = normalizedSub
-        pubSubMonitorJob = viewModelScope.launch(ioDispatcher) {
-            _uiState.update { it.copy(pubSubStatusMessage = "Listening for live Pub/Sub doorbell events") }
-            while (isActive && isAppInForeground &&
-                _uiState.value.authStatus == AuthStatus.SIGNED_IN &&
-                _uiState.value.preferences.pubSubMonitorEnabled
-            ) {
-                val pullResult = cameraRepository.pullPubSubMessages(
-                    subscriptionPath = normalizedSub,
-                    returnImmediately = false,
-                )
-                if (!isActive || !isAppInForeground) break
-
-                pullResult.onSuccess { messages ->
-                    val currentState = _uiState.value
-                    val msg = currentState.pubSubStatusMessage
-                    if (!currentState.isTestingPubSub &&
-                        (msg == null || (!msg.startsWith("Listening") && !msg.startsWith("Connected")))
-                    ) {
-                        _uiState.update { it.copy(pubSubStatusMessage = "Listening for live Pub/Sub doorbell events") }
-                    }
-                    if (messages.isNotEmpty()) {
-                        val ackIds = messages.mapNotNull { it.ackId?.takeIf(String::isNotBlank) }
-                        cameraRepository.acknowledgePubSubMessages(normalizedSub, ackIds)
-                        messages.forEach { processPubSubMessage(it) }
-                    }
-                }.onFailure { err ->
-                    _uiState.update { it.copy(pubSubStatusMessage = mapPubSubErrorMessage(err)) }
-                    val code = (err as? HttpException ?: err.cause as? HttpException)?.code()
-                    delay(if (code == 401 || code == 403 || code == 404) 10_000L else 4_000L)
-                }
+        pushSyncJob?.cancel()
+        pushSyncJob = viewModelScope.launch(ioDispatcher) {
+            pushRegistrar.syncRegistration(
+                cameraIds = cameraIds,
+                alertsEnabled = alertsEnabled,
+            ).onSuccess {
+                _uiState.update { it.copy(pushSyncError = null) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(pushSyncError = err.localizedMessage) }
             }
         }
-    }
-
-    private suspend fun processPubSubMessage(msg: com.example.data.remote.PubSubReceivedMessageDto) {
-        val chime = NestPubSubEventParser.parseDoorbellChime(msg) ?: return
-        if (!chime.isFreshEvent()) return
-        val isNew = synchronized(seenPubSubEventKeys) {
-            if (!seenPubSubEventKeys.add(chime.dedupKey)) {
-                false
-            } else {
-                while (seenPubSubEventKeys.size > 100) {
-                    val first = seenPubSubEventKeys.iterator().next()
-                    seenPubSubEventKeys.remove(first)
-                }
-                true
-            }
-        }
-        if (!isNew) return
-
-        val camera = _uiState.value.cameras.firstOrNull { it.id == chime.deviceId } ?: return
-        val cameraName = camera.displayName
-        val eventId = chime.eventId
-        val canCaptureSnapshot = camera.supportsEventImage ||
-            camera.supportedProtocols.contains(StreamProtocol.RTSP)
-        val snapshot: Bitmap? = if (eventId != null && canCaptureSnapshot) {
-            withTimeoutOrNull(4_000L) {
-                cameraRepository.fetchDoorbellEventSnapshot(
-                    deviceId = chime.deviceId,
-                    eventId = eventId,
-                ).getOrNull()
-            }
-        } else {
-            null
-        }
-
-        withContext(Dispatchers.Main.immediate) {
-            onDoorbellChimeAlert(cameraName, chime.deviceId, snapshot)
-        }
-    }
-
-    private fun mapPubSubErrorMessage(error: Throwable): String {
-        val httpCode = (error as? HttpException ?: error.cause as? HttpException)?.code()
-        return when (httpCode) {
-            401, 403 -> "Pub/Sub permission missing or denied (HTTP $httpCode). Disconnect and reconnect your Nest account once to grant Pub/Sub access, and ensure your Google account has Pub/Sub Subscriber role."
-            404 -> "Pub/Sub subscription not found (HTTP 404). Check projects/<project>/subscriptions/<name>."
-            else -> error.localizedMessage ?: "Failed to pull Pub/Sub alerts."
-        }
-    }
-
-    private fun stopPubSubMonitor() {
-        pubSubMonitorJob?.cancel()
-        pubSubMonitorJob = null
-        activePubSubSubscriptionKey = null
     }
 
     fun signOut(context: Context) {
-        stopPubSubMonitor()
+        pushSyncJob?.cancel()
+        pushSyncJob = null
         rateLimitRetryJobs.values.forEach { it.cancel() }
         rateLimitRetryJobs.clear()
         rateLimitRetryCounts.clear()
@@ -1350,10 +1248,13 @@ class NestInstantViewModel(
         startupTimeoutJobs.clear()
         pausedCameraIdsForSleep = emptySet()
         viewModelScope.launch {
-            jobEntries.forEach { (_, job) -> job.cancelAndJoin() }
-            teardownAllCamerasInternal()
-            oAuthManager.clearCredentialState(context)
-            cameraRepository.clearAllLocalData()
+            withContext(NonCancellable) {
+                jobEntries.forEach { (_, job) -> job.cancelAndJoin() }
+                teardownAllCamerasInternal()
+                pushRegistrar.unregisterCurrentDevice()
+                oAuthManager.clearCredentialState(context)
+                cameraRepository.clearAllLocalData()
+            }
             autoConnectAttempted = false
             _uiState.update {
                 it.copy(
@@ -1363,14 +1264,14 @@ class NestInstantViewModel(
                     verifiedAccountEmail = null,
                     tokenExpiresAtEpochMs = null,
                     authError = null,
-                    pubSubStatusMessage = null,
+                    pushSyncError = null,
                 )
             }
         }
     }
 
     override fun onCleared() {
-        stopPubSubMonitor()
+        pushSyncJob?.cancel()
         rateLimitRetryJobs.values.forEach { it.cancel() }
         startupTimeoutJobs.values.forEach { it.cancel() }
         extendJobs.values.forEach { it.cancel() }
@@ -1389,14 +1290,7 @@ class NestInstantViewModel(
                 prefsStore = app.prefsStore,
                 webRtcEngine = app.webRtcEngine,
                 rtspPlayerManager = app.rtspPlayerManager,
-                onDoorbellChimeAlert = { cameraName, cameraId, snapshot ->
-                    DoorbellNotificationHelper.showDoorbellRingNotification(
-                        context = app,
-                        cameraName = cameraName,
-                        cameraId = cameraId,
-                        snapshotBitmap = snapshot,
-                    )
-                },
+                pushRegistrar = app.pushRegistrationRepository,
             ) as T
         }
     }

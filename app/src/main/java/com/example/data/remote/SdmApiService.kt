@@ -58,22 +58,6 @@ interface SdmApiService {
     ): ExecuteCommandResponse
 }
 
-interface PubSubApiService {
-    @POST("v1/{subscription}:pull")
-    suspend fun pull(
-        @Header("Authorization") bearerToken: String,
-        @Path("subscription", encoded = true) subscriptionPath: String,
-        @Body body: PubSubPullRequest = PubSubPullRequest(),
-    ): PubSubPullResponse
-
-    @POST("v1/{subscription}:acknowledge")
-    suspend fun acknowledge(
-        @Header("Authorization") bearerToken: String,
-        @Path("subscription", encoded = true) subscriptionPath: String,
-        @Body body: PubSubAckRequest,
-    )
-}
-
 object NetworkModule {
     private val moshi: Moshi by lazy {
         Moshi.Builder()
@@ -101,13 +85,6 @@ object NetworkModule {
         builder.build()
     }
 
-    val longPollOkHttpClient: OkHttpClient by lazy {
-        okHttpClient.newBuilder()
-            .readTimeout(35, TimeUnit.SECONDS)
-            .callTimeout(40, TimeUnit.SECONDS)
-            .build()
-    }
-
     val oAuthApi: GoogleOAuthApiService by lazy {
         Retrofit.Builder()
             .baseUrl("https://www.googleapis.com/")
@@ -124,15 +101,6 @@ object NetworkModule {
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
             .create(SdmApiService::class.java)
-    }
-
-    val pubSubApi: PubSubApiService by lazy {
-        Retrofit.Builder()
-            .baseUrl("https://pubsub.googleapis.com/")
-            .client(longPollOkHttpClient)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(PubSubApiService::class.java)
     }
 
     suspend fun downloadEventSnapshotBytes(

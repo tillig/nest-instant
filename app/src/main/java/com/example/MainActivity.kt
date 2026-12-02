@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
                     isInPictureInPictureMode = inPipMode,
                     onConnectClick = { viewModel.launchNestConnect(this) },
                     onBrowserDirectClick = { viewModel.launchBrowserDirectConnect(this) },
+                    onLinkPushAccount = { viewModel.linkGoogleAccountForPush(this) },
                     onSignOut = { viewModel.signOut(this) },
                     onEnterPip = { enterVideoPipMode() },
                 )
@@ -137,6 +138,7 @@ private fun NestInstantRoot(
     isInPictureInPictureMode: Boolean,
     onConnectClick: () -> Unit,
     onBrowserDirectClick: () -> Unit,
+    onLinkPushAccount: () -> Unit,
     onSignOut: () -> Unit,
     onEnterPip: () -> Unit,
 ) {
@@ -234,8 +236,8 @@ private fun NestInstantRoot(
                         onMuteOnStartChanged = viewModel::updateMuteOnStart,
                         onRtspBufferChanged = viewModel::updateRtspBufferMs,
                         onShowStreamingDiagnosticsChanged = viewModel::updateShowStreamingDiagnostics,
-                        onPubSubSubscriptionChanged = viewModel::updatePubSubSubscription,
-                        onPubSubMonitorEnabledChanged = viewModel::updatePubSubMonitorEnabled,
+                        onDoorbellAlertsEnabledChanged = viewModel::updateDoorbellAlertsEnabled,
+                        onLinkPushAccount = onLinkPushAccount,
                         onSignOut = onSignOut,
                         onBack = { navController.popBackStack() },
                     )

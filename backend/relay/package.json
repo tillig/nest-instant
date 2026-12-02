@@ -1,0 +1,16 @@
+{
+  "name": "nestinstant-push-relay",
+  "version": "1.0.0",
+  "description": "Zero-cost serverless Cloud Run relay converting Google Nest SDM Pub/Sub push events into targeted FCM alerts.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/relay.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2"
+  }
+}

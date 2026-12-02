@@ -38,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -78,8 +77,8 @@ fun SettingsScreen(
     onMuteOnStartChanged: (Boolean) -> Unit,
     onRtspBufferChanged: (Int) -> Unit,
     onShowStreamingDiagnosticsChanged: (Boolean) -> Unit,
-    onPubSubSubscriptionChanged: (String) -> Unit = {},
-    onPubSubMonitorEnabledChanged: (Boolean) -> Unit = {},
+    onDoorbellAlertsEnabledChanged: (Boolean) -> Unit = {},
+    onLinkPushAccount: () -> Unit = {},
     onSignOut: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -312,54 +311,42 @@ fun SettingsScreen(
                             )
                         }
 
-                        val hasPubSubConfig = uiState.effectivePubSubSubscription.isNotBlank()
-                        if (hasPubSubConfig) {
-                            ToggleSettingRow(
-                                title = "Doorbell ring alerts",
-                                subtitle = "Show doorbell ring notifications while the app is open.",
-                                checked = uiState.preferences.pubSubMonitorEnabled,
-                                onCheckedChange = onPubSubMonitorEnabledChanged,
-                                testTag = "switch_pubsub_monitor",
-                            )
-                        } else {
-                            var subscriptionDraft by remember(uiState.preferences.pubSubSubscription) {
-                                mutableStateOf(uiState.preferences.pubSubSubscription)
-                            }
-                            val hasUnsavedPubSubChanges = subscriptionDraft.trim() != uiState.preferences.pubSubSubscription
+                        ToggleSettingRow(
+                            title = "Doorbell ring alerts",
+                            subtitle = "Receive instant push notifications when someone rings your doorbell, even when the app is closed.",
+                            checked = uiState.preferences.doorbellAlertsEnabled,
+                            onCheckedChange = onDoorbellAlertsEnabledChanged,
+                            testTag = "switch_doorbell_alerts",
+                        )
 
-                            OutlinedTextField(
-                                value = subscriptionDraft,
-                                onValueChange = { subscriptionDraft = it },
-                                label = { Text("Doorbell Alert Subscription") },
-                                placeholder = { Text("projects/your-project/subscriptions/your-sub") },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("pubsub_subscription_input"),
-                            )
-
+                        if (!uiState.isPushAccountLinked && uiState.preferences.doorbellAlertsEnabled) {
                             OutlinedButton(
-                                onClick = { onPubSubSubscriptionChanged(subscriptionDraft) },
-                                enabled = hasUnsavedPubSubChanges || subscriptionDraft.isNotBlank(),
+                                onClick = onLinkPushAccount,
+                                enabled = !uiState.isLinkingPushAccount,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .testTag("save_pubsub_subscription_button"),
+                                    .testTag("link_push_account_button"),
                             ) {
-                                Text("Save Alert Subscription")
+                                Text(
+                                    text = if (uiState.isLinkingPushAccount) {
+                                        "Connecting Google Account…"
+                                    } else {
+                                        "Sign in with Google for Push Alerts"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
+                        }
 
-                            ToggleSettingRow(
-                                title = "Doorbell ring alerts",
-                                subtitle = "Show doorbell ring notifications while the app is open.",
-                                checked = uiState.preferences.pubSubMonitorEnabled,
-                                onCheckedChange = { enabled ->
-                                    if (hasUnsavedPubSubChanges && subscriptionDraft.isNotBlank()) {
-                                        onPubSubSubscriptionChanged(subscriptionDraft)
-                                    }
-                                    onPubSubMonitorEnabledChanged(enabled)
-                                },
-                                testTag = "switch_pubsub_monitor",
+                        val pushError = uiState.pushSyncError
+                        if (!pushError.isNullOrBlank()) {
+                            Text(
+                                text = pushError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("push_sync_error_text"),
                             )
                         }
                     }

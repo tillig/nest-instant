@@ -23,8 +23,8 @@
 - **Picture-in-Picture (PiP) & Home Screen Shortcut**:
   - Float a live feed over other apps using Picture-in-Picture.
   - Long-press the NestInstant app icon on your Android launcher and drag **Doorbell Live** to your home screen for one-tap instant access to your pinned doorbell.
-- **Live Doorbell Ring Notifications**:
-  - When paired with Google Cloud Pub/Sub, NestInstant posts high-priority doorbell alerts with the doorbell's name, an attached snapshot image (on supported doorbell models), and one-tap deep linking straight into that doorbell's live stream.
+- **Instant Doorbell Push Notifications (Even When App Is Closed)**:
+  - Powered by Google Cloud Pub/Sub + a lightweight Cloud Run relay + Firebase Cloud Messaging (FCM), NestInstant wakes up reliably—even when the app is closed—to post high-priority doorbell alerts with the doorbell's name, an attached snapshot image (on supported doorbell models), and one-tap deep linking straight into that doorbell's live stream.
 - **Camera Status Indicators**: Displays battery percentage and charging status on battery-powered models, plus clear offline overlays when a camera is unreachable.
 
 ---
@@ -81,7 +81,7 @@ Tap the **gear icon** in the top-right corner of the dashboard to open **Streami
 - **RTSP playback buffer**: Choose between `100 ms` (lowest latency), `150 ms` (balanced), or `400 ms` (extra stability on weaker Wi-Fi) for legacy RTSP cameras.
 - **Doorbell Notifications**:
   - Tap **Enable Doorbell Notifications** (Android 13+) or **Notification Settings** to open Android's notification channel controls (`Doorbell Rings`) and customize sound, vibration, or lock-screen behavior.
-  - Toggle **Doorbell ring alerts** to receive live doorbell ring notifications while the app is open. *(If the build did not preconfigure a Pub/Sub subscription via `NEST_PUBSUB_SUBSCRIPTION`, you can enter and save an alert subscription path here.)*
+  - Toggle **Doorbell ring alerts** to enable or pause instant background doorbell push notifications on this phone. If your Google account has not yet been linked for push delivery, tap **Sign in with Google for Push Alerts** in this section.
 - **Show streaming diagnostics**: Displays protocol tags (`WebRTC` / `RTSP`) and handshake/first-frame latency metrics on camera cards.
 
 ---
@@ -92,7 +92,7 @@ Because NestInstant uses Google's official Smart Device Management (SDM) API wit
 
 - **No Familiar Face Names**: Google's Nest SDM API does not expose Familiar Face recognition labels to third-party apps, so doorbell notifications identify the doorbell name rather than recognized visitor names.
 - **Doorbell Alert Thumbnails Depend on Camera Model**: Legacy RTSP doorbells (such as Nest Hello) support snapshot image generation (`CameraEventImage.GenerateImage`) for notification thumbnails. Newer battery and WebRTC-only doorbells do not provide event snapshot images through Google's SDM API.
-- **Background Wake When App Is Closed**: Built-in Pub/Sub polling runs cleanly with zero backend servers while NestInstant is open. Waking a closed phone from deep sleep to show a doorbell alert requires an external push relay (such as a Google Cloud Function forwarding Pub/Sub messages to Firebase Cloud Messaging).
+- **Account Sign-In Required for Privacy**: Doorbell push notifications only deliver alerts for cameras synced to the signed-in Google account on that device; logging out unregisters the phone from receiving future push notifications.
 
 ---
 

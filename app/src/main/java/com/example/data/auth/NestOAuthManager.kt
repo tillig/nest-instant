@@ -20,6 +20,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.local.TokenAndPrefsStore
 import com.example.data.model.AuthSession
 import com.example.data.model.SdmConfigStatus
@@ -30,9 +31,14 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.firebase.Firebase
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -55,18 +61,14 @@ open class NestOAuthManager(
     companion object {
         private const val TAG = "NestOAuthManager"
         const val REDIRECT_URI = "com.aistudio.nestinstant.xrtkqz:/oauth2redirect"
-        const val SDM_SCOPE =
-            "https://www.googleapis.com/auth/sdm.service https://www.googleapis.com/auth/pubsub"
+        const val SDM_SCOPE = "https://www.googleapis.com/auth/sdm.service"
     }
 
     open fun getConfigStatus(): SdmConfigStatus {
-        val normalizedSub = com.example.notifications.NestPubSubEventParser
-            .normalizeSubscriptionPath(BuildConfig.NEST_PUBSUB_SUBSCRIPTION)
         return SdmConfigStatus(
             projectId = BuildConfig.NEST_SDM_PROJECT_ID.trim(),
             clientId = BuildConfig.NEST_OAUTH_CLIENT_ID.trim(),
             hasClientSecret = false,
-            pubSubSubscription = normalizedSub,
         )
     }
 
@@ -110,18 +112,19 @@ open class NestOAuthManager(
     }
 
     /**
-     * Step 1 (Silent or Interactive): Uses Jetpack Credential Manager + GoogleId to identify
-     * the user's Google account against the environment OAuth Client ID before launching
-     * the Nest Partner Connections consent sheet with `login_hint`.
+     * Identifies the user's Google account via Jetpack Credential Manager using Firebase's
+     * auto-generated Web Client ID (`R.string.default_web_client_id`) and signs into
+     * Firebase Authentication with that Google ID token so Firestore security rules
+     * authenticate push token registration cleanly.
      */
-    suspend fun identifyGoogleAccount(
+    open suspend fun identifyAndSignInGoogleAccount(
         activityContext: Context,
         silentOnly: Boolean,
     ): CredentialCheckResult {
-        val config = getConfigStatus()
-        if (!config.isClientIdConfigured) {
-            return CredentialCheckResult.Unavailable("NEST_OAUTH_CLIENT_ID is not configured.")
-        }
+        val webClientId = runCatching {
+            activityContext.getString(R.string.default_web_client_id).trim()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: return CredentialCheckResult.Unavailable("Firebase default_web_client_id is missing.")
 
         val credentialManager = CredentialManager.create(activityContext)
         val nonce = generateRandomState()
@@ -129,7 +132,7 @@ open class NestOAuthManager(
         val request = if (silentOnly) {
             val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(true)
-                .setServerClientId(config.clientId)
+                .setServerClientId(webClientId)
                 .setAutoSelectEnabled(true)
                 .setNonce(nonce)
                 .build()
@@ -137,7 +140,7 @@ open class NestOAuthManager(
                 .addCredentialOption(googleIdOption)
                 .build()
         } else {
-            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = config.clientId)
+            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId)
                 .setNonce(nonce)
                 .build()
             GetCredentialRequest.Builder()
@@ -153,6 +156,13 @@ open class NestOAuthManager(
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleIdCred = GoogleIdTokenCredential.createFrom(credential.data)
+                val firebaseCred = GoogleAuthProvider.getCredential(googleIdCred.idToken, null)
+                runCatching {
+                    Firebase.auth.signInWithCredential(firebaseCred).await()
+                }.onFailure { err ->
+                    Log.w(TAG, "Firebase signInWithCredential failed", err)
+                }
+
                 val verified = VerifiedGoogleAccount(
                     email = googleIdCred.id,
                     displayName = googleIdCred.displayName,
@@ -163,6 +173,8 @@ open class NestOAuthManager(
             } else {
                 CredentialCheckResult.Unavailable("Unexpected credential type returned.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: GoogleIdTokenParsingException) {
             Log.w(TAG, "Invalid Google ID token response", e)
             CredentialCheckResult.Unavailable(e.localizedMessage ?: "Invalid Google ID token response.")
@@ -173,7 +185,7 @@ open class NestOAuthManager(
             Log.i(TAG, "No saved Google credentials found for silent/interactive check: ${e.message}")
             CredentialCheckResult.Unavailable(e.localizedMessage ?: "No Google account available in Credential Manager.")
         } catch (e: GetCredentialException) {
-            Log.w(TAG, "Credential Manager unavailable, falling back to Custom Tabs OAuth: ${e.message}", e)
+            Log.w(TAG, "Credential Manager unavailable: ${e.message}", e)
             CredentialCheckResult.Unavailable(e.localizedMessage ?: "Credential Manager unavailable.")
         } catch (e: Exception) {
             Log.w(TAG, "Unexpected error during Credential Manager lookup", e)
@@ -182,7 +194,7 @@ open class NestOAuthManager(
     }
 
     /**
-     * Step 2: Launches Nest Partner Connections OAuth2 Authorization Code + PKCE flow in
+     * Launches Nest Partner Connections OAuth2 Authorization Code + PKCE flow in
      * Chrome Custom Tabs, pre-filling `login_hint` when identified via Credential Manager.
      */
     suspend fun launchNestPartnerAuth(
@@ -326,12 +338,16 @@ open class NestOAuthManager(
         }
     }
 
-    suspend fun clearCredentialState(context: Context) {
+    open suspend fun clearCredentialState(context: Context) {
         withContext(NonCancellable) {
-            runCatching {
-                CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
-            }.onFailure { e ->
+            try {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                    CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+                }
+            } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear Credential Manager state: ${e.message}")
+            } finally {
+                runCatching { Firebase.auth.signOut() }
             }
         }
     }

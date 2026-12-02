@@ -12,13 +12,8 @@ import com.example.data.model.NestCamera
 import com.example.data.model.StreamProtocol
 import com.example.data.remote.ExecuteCommandRequest
 import com.example.data.remote.NetworkModule
-import com.example.data.remote.PubSubAckRequest
-import com.example.data.remote.PubSubApiService
-import com.example.data.remote.PubSubPullRequest
-import com.example.data.remote.PubSubReceivedMessageDto
 import com.example.data.remote.SdmApiService
 import com.example.data.remote.SdmDeviceDto
-import com.example.notifications.NestPubSubEventParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -49,7 +44,6 @@ class NestCameraRepository(
     private val oAuthManager: NestOAuthManager,
     private val cameraDao: CachedCameraDao,
     private val prefsStore: TokenAndPrefsStore,
-    private val pubSubApi: PubSubApiService = NetworkModule.pubSubApi,
     private val snapshotFetcher: suspend (url: String, token: String) -> ByteArray? = { url, token ->
         NetworkModule.downloadEventSnapshotBytes(url, token)
     },
@@ -407,53 +401,6 @@ class NestCameraRepository(
                 null
             }
             Result.success(bitmap)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun pullPubSubMessages(
-        subscriptionPath: String,
-        returnImmediately: Boolean = false,
-    ): Result<List<PubSubReceivedMessageDto>> {
-        return try {
-            val normalized = NestPubSubEventParser.normalizeSubscriptionPath(subscriptionPath)
-            require(NestPubSubEventParser.isValidSubscriptionPath(normalized)) {
-                "Invalid Pub/Sub subscription path. Use projects/<project>/subscriptions/<subscription>."
-            }
-            val token = oAuthManager.getValidAccessToken().getOrThrow()
-            val response = pubSubApi.pull(
-                bearerToken = "Bearer $token",
-                subscriptionPath = normalized,
-                body = PubSubPullRequest(
-                    maxMessages = 10,
-                    returnImmediately = returnImmediately,
-                ),
-            )
-            Result.success(response.receivedMessages.orEmpty())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun acknowledgePubSubMessages(
-        subscriptionPath: String,
-        ackIds: List<String>,
-    ): Result<Unit> {
-        if (ackIds.isEmpty()) return Result.success(Unit)
-        return try {
-            val normalized = NestPubSubEventParser.normalizeSubscriptionPath(subscriptionPath)
-            val token = oAuthManager.getValidAccessToken().getOrThrow()
-            pubSubApi.acknowledge(
-                bearerToken = "Bearer $token",
-                subscriptionPath = normalized,
-                body = PubSubAckRequest(ackIds = ackIds),
-            )
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

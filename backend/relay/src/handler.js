@@ -1,0 +1,157 @@
+"use strict";
+
+const {
+  DEFAULT_MAX_EVENT_AGE_MS,
+  parseDoorbellChimePushBody,
+  isFreshChimeEvent,
+} = require("./parser");
+
+const MAX_BODY_BYTES = 1024 * 1024;
+const UNREGISTERED_CODES = new Set([
+  "messaging/registration-token-not-registered",
+  "messaging/invalid-registration-token",
+]);
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    req.on("data", (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        const err = new Error("Payload too large");
+        err.statusCode = 413;
+        req.destroy();
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        const err = new Error("Invalid JSON body");
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(payload));
+}
+
+function createRelayHandler({
+  db,
+  messaging,
+  maxEventAgeMs = DEFAULT_MAX_EVENT_AGE_MS,
+  nowFn = () => Date.now(),
+  logger = console,
+}) {
+  return async function handleRequest(req, res) {
+    try {
+      const urlPath = (req.url || "/").split("?")[0];
+
+      if (req.method === "GET" && (urlPath === "/" || urlPath === "/health" || urlPath === "/healthz")) {
+        sendJson(res, 200, { status: "ok" });
+        return;
+      }
+
+      if (req.method !== "POST" || (urlPath !== "/pubsub-push" && urlPath !== "/")) {
+        sendJson(res, 404, { error: "Not found" });
+        return;
+      }
+
+      const body = await readJsonBody(req);
+      const nowMs = nowFn();
+      const chime = parseDoorbellChimePushBody(body, nowMs);
+
+      if (!chime) {
+        // Acknowledge non-chime SDM events (motion, person, keepalive) so Pub/Sub does not retry them.
+        res.writeHead(204).end();
+        return;
+      }
+
+      if (!isFreshChimeEvent(chime.timestampMs, nowMs, maxEventAgeMs)) {
+        logger.info?.(`Dropping stale chime for device ${chime.deviceId} (age=${nowMs - chime.timestampMs}ms)`);
+        res.writeHead(204).end();
+        return;
+      }
+
+      const snapshot = await db
+        .collection("pushRegistrations")
+        .where("cameraIds", "array-contains", chime.deviceId)
+        .get();
+
+      const tokenToRefs = new Map();
+      snapshot.docs.forEach((doc) => {
+        const data = doc.data() || {};
+        if (data.alertsEnabled !== true) return;
+        const token = typeof data.fcmToken === "string" ? data.fcmToken.trim() : "";
+        if (!token) return;
+        if (!tokenToRefs.has(token)) {
+          tokenToRefs.set(token, []);
+        }
+        tokenToRefs.get(token).push(doc.ref);
+      });
+
+      const tokens = Array.from(tokenToRefs.keys());
+      if (tokens.length === 0) {
+        res.writeHead(204).end();
+        return;
+      }
+
+      const fcmMessage = {
+        tokens,
+        data: {
+          type: "doorbell_chime",
+          deviceId: chime.deviceId,
+          eventId: chime.eventId,
+          timestampMs: String(chime.timestampMs),
+          dedupKey: chime.messageId || chime.eventId || `${chime.deviceId}-${chime.timestampMs}`,
+        },
+        android: {
+          priority: "high",
+          ttl: 60_000,
+        },
+      };
+
+      const batchResult = await messaging.sendEachForMulticast(fcmMessage);
+
+      const cleanupPromises = [];
+      batchResult.responses.forEach((resp, idx) => {
+        if (!resp.success && resp.error && UNREGISTERED_CODES.has(resp.error.code)) {
+          const deadToken = tokens[idx];
+          const refs = tokenToRefs.get(deadToken) || [];
+          refs.forEach((ref) => {
+            cleanupPromises.push(
+              ref.delete().catch((err) => logger.warn?.("Failed deleting stale registration", err))
+            );
+          });
+        }
+      });
+      if (cleanupPromises.length > 0) {
+        await Promise.all(cleanupPromises);
+      }
+
+      res.writeHead(204).end();
+    } catch (err) {
+      const status = err?.statusCode || 500;
+      logger.error?.("Relay error:", err);
+      sendJson(res, status, { error: err?.message || "Internal error" });
+    }
+  };
+}
+
+module.exports = {
+  createRelayHandler,
+};
