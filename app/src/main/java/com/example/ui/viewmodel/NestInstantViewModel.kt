@@ -1303,11 +1303,10 @@ class NestInstantViewModel(
         }
         if (!isNew) return
 
-        val camera = _uiState.value.cameras.firstOrNull { it.id == chime.deviceId }
-        val cameraName = camera?.displayName ?: "Doorbell"
+        val camera = _uiState.value.cameras.firstOrNull { it.id == chime.deviceId } ?: return
+        val cameraName = camera.displayName
         val eventId = chime.eventId
-        val canCaptureSnapshot = camera == null ||
-            camera.supportsEventImage ||
+        val canCaptureSnapshot = camera.supportsEventImage ||
             camera.supportedProtocols.contains(StreamProtocol.RTSP)
         val snapshot: Bitmap? = if (eventId != null && canCaptureSnapshot) {
             withTimeoutOrNull(4_000L) {
