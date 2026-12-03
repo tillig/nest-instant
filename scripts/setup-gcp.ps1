@@ -43,6 +43,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+# Never allow gcloud to pause on interactive [y/N] prompts (e.g., auto-enabling disabled APIs)
+$env:CLOUDSDK_CORE_DISABLE_PROMPTS = "1"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
@@ -64,18 +66,28 @@ function Write-Warn {
 function Invoke-GCloud {
     param(
         [Parameter(Mandatory = $true)][string[]]$Args,
-        [switch]$AllowFailure
+        [switch]$AllowFailure,
+        [switch]$StreamOutput
     )
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $output = & gcloud @Args 2>&1
-        $exitCode = $LASTEXITCODE
+        if ($StreamOutput) {
+            & gcloud @Args 2>&1 | Out-Host
+            $exitCode = $LASTEXITCODE
+            $text = ""
+        } else {
+            $output = & gcloud @Args 2>&1
+            $exitCode = $LASTEXITCODE
+            $text = ($output | Out-String).Trim()
+        }
     } finally {
         $ErrorActionPreference = $prevPref
     }
-    $text = ($output | Out-String).Trim()
     if (-not $AllowFailure -and $exitCode -ne 0) {
+        if ([string]::IsNullOrWhiteSpace($text)) {
+            throw "gcloud $($Args -join ' ') failed (exit $exitCode)."
+        }
         throw "gcloud $($Args -join ' ') failed (exit $exitCode):`n$text"
     }
     return [PSCustomObject]@{
@@ -328,56 +340,72 @@ if (-not $SkipOldProjectCleanup -and -not [string]::IsNullOrWhiteSpace($OldProje
             Write-Ok "No NestInstant Firebase Android apps found in $OldProjectId"
         }
 
-        # 1b. Delete old named Firestore database if present
-        $oldDbsRes = Invoke-GCloud -AllowFailure -Args @(
-            "firestore", "databases", "list", "--project=$OldProjectId", "--format=value(name)"
+        # Discover which APIs are actually enabled in OldProjectId so we never trigger API-enable prompts on it
+        $oldEnabledApis = @()
+        $oldSvcRes = Invoke-GCloud -AllowFailure -Args @(
+            "services", "list", "--enabled", "--project=$OldProjectId", "--format=value(config.name)"
         )
-        if ($oldDbsRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldDbsRes.Output)) {
-            $oldDbLines = $oldDbsRes.Output -split "`r?`n"
-            foreach ($dbPath in $oldDbLines) {
-                if ($dbPath -match "/databases/$([regex]::Escape($OldFirestoreDbId))$") {
-                    Write-Host "    Deleting old Firestore database '$OldFirestoreDbId' from $OldProjectId..." -ForegroundColor Gray
-                    $delDb = Invoke-GCloud -AllowFailure -Args @(
-                        "firestore", "databases", "delete",
-                        "--database=$OldFirestoreDbId",
-                        "--project=$OldProjectId",
-                        "--quiet"
-                    )
-                    if ($delDb.ExitCode -eq 0) {
-                        Write-Ok "Deleted Firestore database '$OldFirestoreDbId' from $OldProjectId"
-                    } else {
-                        Write-Warn "Could not delete Firestore database '$OldFirestoreDbId': $($delDb.Output)"
+        if ($oldSvcRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldSvcRes.Output)) {
+            $oldEnabledApis = @($oldSvcRes.Output -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+
+        # 1b. Delete old named Firestore database if present
+        if ("firestore.googleapis.com" -in $oldEnabledApis) {
+            $oldDbsRes = Invoke-GCloud -AllowFailure -Args @(
+                "firestore", "databases", "list", "--project=$OldProjectId", "--format=value(name)"
+            )
+            if ($oldDbsRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldDbsRes.Output)) {
+                $oldDbLines = $oldDbsRes.Output -split "`r?`n"
+                foreach ($dbPath in $oldDbLines) {
+                    if ($dbPath -match "/databases/$([regex]::Escape($OldFirestoreDbId))$") {
+                        Write-Host "    Deleting old Firestore database '$OldFirestoreDbId' from $OldProjectId..." -ForegroundColor Gray
+                        $delDb = Invoke-GCloud -AllowFailure -Args @(
+                            "firestore", "databases", "delete",
+                            "--database=$OldFirestoreDbId",
+                            "--project=$OldProjectId",
+                            "--quiet"
+                        )
+                        if ($delDb.ExitCode -eq 0) {
+                            Write-Ok "Deleted Firestore database '$OldFirestoreDbId' from $OldProjectId"
+                        } else {
+                            Write-Warn "Could not delete Firestore database '$OldFirestoreDbId': $($delDb.Output)"
+                        }
                     }
                 }
             }
         }
 
         # 1c. Delete Cloud Run / Pub/Sub if accidentally created in OldProjectId
-        $oldRunCheck = Invoke-GCloud -AllowFailure -Args @(
-            "run", "services", "describe", $CloudRunServiceName,
-            "--region=$Region", "--project=$OldProjectId", "--format=value(metadata.name)"
-        )
-        if ($oldRunCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldRunCheck.Output)) {
-            $null = Invoke-GCloud -AllowFailure -Args @(
-                "run", "services", "delete", $CloudRunServiceName,
-                "--region=$Region", "--project=$OldProjectId", "--quiet"
+        if ("run.googleapis.com" -in $oldEnabledApis) {
+            $oldRunCheck = Invoke-GCloud -AllowFailure -Args @(
+                "run", "services", "describe", $CloudRunServiceName,
+                "--region=$Region", "--project=$OldProjectId", "--format=value(metadata.name)"
             )
-            Write-Ok "Deleted Cloud Run service '$CloudRunServiceName' from $OldProjectId"
+            if ($oldRunCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldRunCheck.Output)) {
+                $null = Invoke-GCloud -AllowFailure -Args @(
+                    "run", "services", "delete", $CloudRunServiceName,
+                    "--region=$Region", "--project=$OldProjectId", "--quiet"
+                )
+                Write-Ok "Deleted Cloud Run service '$CloudRunServiceName' from $OldProjectId"
+            }
         }
 
-        $oldSubCheck = Invoke-GCloud -AllowFailure -Args @(
-            "pubsub", "subscriptions", "describe", $PubSubSubscriptionId,
-            "--project=$OldProjectId", "--format=value(name)"
-        )
-        if ($oldSubCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldSubCheck.Output)) {
-            $null = Invoke-GCloud -AllowFailure -Args @(
-                "pubsub", "subscriptions", "delete", $PubSubSubscriptionId,
-                "--project=$OldProjectId", "--quiet"
+        if ("pubsub.googleapis.com" -in $oldEnabledApis) {
+            $oldSubCheck = Invoke-GCloud -AllowFailure -Args @(
+                "pubsub", "subscriptions", "describe", $PubSubSubscriptionId,
+                "--project=$OldProjectId", "--format=value(name)"
             )
-            Write-Ok "Deleted Pub/Sub subscription '$PubSubSubscriptionId' from $OldProjectId"
+            if ($oldSubCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldSubCheck.Output)) {
+                $null = Invoke-GCloud -AllowFailure -Args @(
+                    "pubsub", "subscriptions", "delete", $PubSubSubscriptionId,
+                    "--project=$OldProjectId", "--quiet"
+                )
+                Write-Ok "Deleted Pub/Sub subscription '$PubSubSubscriptionId' from $OldProjectId"
+            }
         }
 
         # 1d. Remove cross-project IAM bindings referencing $TargetProjectId service accounts on $OldProjectId
+        Write-Host "    Checking cross-project IAM bindings in $OldProjectId..." -ForegroundColor Gray
         $oldPolicyRes = Invoke-GCloud -AllowFailure -Args @("projects", "get-iam-policy", $OldProjectId, "--format=json")
         if ($oldPolicyRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($oldPolicyRes.Output)) {
             $oldPolicy = $oldPolicyRes.Output | ConvertFrom-Json
@@ -407,6 +435,7 @@ if (-not $SkipOldProjectCleanup -and -not [string]::IsNullOrWhiteSpace($OldProje
                 }
             }
         }
+        Write-Ok "Cleanup checks completed for $OldProjectId"
     }
 }
 
@@ -428,7 +457,7 @@ $apisToEnable = @(
     "iam.googleapis.com",
     "iamcredentials.googleapis.com"
 )
-$null = Invoke-GCloud -Args (@("services", "enable") + $apisToEnable + @("--project=$TargetProjectId"))
+$null = Invoke-GCloud -StreamOutput -Args (@("services", "enable") + $apisToEnable + @("--project=$TargetProjectId"))
 Write-Ok "All required APIs enabled in $TargetProjectId"
 
 # ---------------------------------------------------------------------------
@@ -724,7 +753,7 @@ $relaySourceDir = Join-PathParts -Base $RepoRoot -Parts @("backend", "relay")
 if (-not (Test-Path $relaySourceDir)) {
     throw "Relay source directory not found: $relaySourceDir"
 }
-$null = Invoke-GCloud -Args @(
+$null = Invoke-GCloud -StreamOutput -Args @(
     "run", "deploy", $CloudRunServiceName,
     "--project=$TargetProjectId",
     "--region=$Region",
