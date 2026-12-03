@@ -321,9 +321,7 @@ class NestInstantViewModel(
             _uiState.update { it.copy(authError = null, pushSyncError = null, isCheckingCredential = true) }
             val existingEmail = _uiState.value.verifiedAccountEmail
             val needsFirebaseAuth = !pushRegistrar.isPushSignedIn()
-            val loginHint = if (!existingEmail.isNullOrBlank() && !needsFirebaseAuth) {
-                existingEmail
-            } else {
+            if (existingEmail.isNullOrBlank() || needsFirebaseAuth) {
                 when (val cred = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = false)) {
                     is CredentialCheckResult.Verified -> {
                         if (cred.firebaseAuthError != null) {
@@ -342,7 +340,6 @@ class NestInstantViewModel(
                                 pushSyncError = null,
                             )
                         }
-                        cred.account.email
                     }
                     CredentialCheckResult.Cancelled -> {
                         _uiState.update { it.copy(isCheckingCredential = false) }
@@ -361,7 +358,7 @@ class NestInstantViewModel(
             }
 
             _uiState.update { it.copy(isCheckingCredential = false) }
-            oAuthManager.launchNestPartnerAuth(activityContext, loginHint = loginHint).onFailure { err ->
+            oAuthManager.launchNestPartnerAuth(activityContext).onFailure { err ->
                 _uiState.update {
                     it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
                 }

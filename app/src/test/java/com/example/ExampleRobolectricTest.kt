@@ -135,40 +135,30 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `partner connection uri includes pkce parameters and optional login hint`() {
+    fun `partner connection uri includes pkce parameters and omits login_hint`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val manager = NestOAuthManager(TokenAndPrefsStore(context), NetworkModule.oAuthApi)
 
-        val uriWithHint = manager.buildPartnerConnectionUri(
+        val uri = manager.buildPartnerConnectionUri(
             projectId = "proj-999",
             clientId = "env-client-id",
             codeChallenge = "challenge-xyz",
             state = "state-123",
-            loginHint = "resident@example.com",
         )
 
-        assertEquals("https", uriWithHint.scheme)
-        assertEquals("nestservices.google.com", uriWithHint.host)
-        assertEquals("/partnerconnections/proj-999/auth", uriWithHint.path)
-        assertEquals("env-client-id", uriWithHint.getQueryParameter("client_id"))
-        assertEquals("challenge-xyz", uriWithHint.getQueryParameter("code_challenge"))
-        assertEquals("S256", uriWithHint.getQueryParameter("code_challenge_method"))
-        assertEquals("state-123", uriWithHint.getQueryParameter("state"))
+        assertEquals("https", uri.scheme)
+        assertEquals("nestservices.google.com", uri.host)
+        assertEquals("/partnerconnections/proj-999/auth", uri.path)
+        assertEquals("env-client-id", uri.getQueryParameter("client_id"))
+        assertEquals("challenge-xyz", uri.getQueryParameter("code_challenge"))
+        assertEquals("S256", uri.getQueryParameter("code_challenge_method"))
+        assertEquals("state-123", uri.getQueryParameter("state"))
         assertEquals(
             "https://www.googleapis.com/auth/sdm.service",
-            uriWithHint.getQueryParameter("scope"),
+            uri.getQueryParameter("scope"),
         )
-        assertEquals("com.aistudio.nestinstant.xrtkqz:/oauth2redirect", uriWithHint.getQueryParameter("redirect_uri"))
-        assertEquals("resident@example.com", uriWithHint.getQueryParameter("login_hint"))
-
-        val uriWithoutHint = manager.buildPartnerConnectionUri(
-            projectId = "proj-999",
-            clientId = "env-client-id",
-            codeChallenge = "challenge-xyz",
-            state = "state-123",
-            loginHint = null,
-        )
-        assertNull(uriWithoutHint.getQueryParameter("login_hint"))
+        assertEquals("com.aistudio.nestinstant.xrtkqz:/oauth2redirect", uri.getQueryParameter("redirect_uri"))
+        assertNull(uri.getQueryParameter("login_hint"))
     }
 
     @Test

@@ -296,11 +296,11 @@ open class NestOAuthManager(
 
     /**
      * Launches Nest Partner Connections OAuth2 Authorization Code + PKCE flow in
-     * Chrome Custom Tabs, pre-filling `login_hint` when identified via Credential Manager.
+     * Chrome Custom Tabs. Note: Partner Connections Manager appends its own `login_hint`
+     * when redirecting to `accounts.google.com`, so we must not pass `login_hint` here.
      */
     suspend fun launchNestPartnerAuth(
         context: Context,
-        loginHint: String? = null,
     ): Result<Unit> = runCatching {
         val config = getConfigStatus()
         require(config.isReadyForOAuth) {
@@ -312,13 +312,11 @@ open class NestOAuthManager(
         val state = generateRandomState()
         store.savePendingPkce(verifier = verifier, state = state)
 
-        val resolvedHint = loginHint ?: store.getVerifiedAccountEmail()
         val authUri = buildPartnerConnectionUri(
             projectId = config.projectId,
             clientId = config.clientId,
             codeChallenge = challenge,
             state = state,
-            loginHint = resolvedHint,
         )
 
         val customTabsIntent = CustomTabsIntent.Builder(customTabsSession)
@@ -346,7 +344,6 @@ open class NestOAuthManager(
         clientId: String,
         codeChallenge: String,
         state: String,
-        loginHint: String? = null,
     ): Uri {
         return Uri.Builder()
             .scheme("https")
@@ -361,11 +358,6 @@ open class NestOAuthManager(
             .appendQueryParameter("code_challenge", codeChallenge)
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("state", state)
-            .apply {
-                if (!loginHint.isNullOrBlank()) {
-                    appendQueryParameter("login_hint", loginHint)
-                }
-            }
             .build()
     }
 
