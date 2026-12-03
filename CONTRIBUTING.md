@@ -2,7 +2,31 @@
 
 This guide documents all Google Cloud, Firebase, Google Device Access, Cloud Run push relay, Pub/Sub, IAM, Android signing, and GitHub Actions configuration required to build, run, and recreate **NestInstant** from scratch.
 
-If the Google Cloud or Firebase project ever needs to be deleted and recreated, following these sections in order restores the full end-to-end setup.
+If the Google Cloud or Firebase project ever needs to be deleted and recreated, or if you are consolidating everything into a single dedicated GCP/Firebase project (such as `tillig-nest-instant`), you can run the automated idempotent script **`scripts/setup-gcp.ps1`** or follow the manual sections below.
+
+---
+
+## Automated Idempotent Setup Script (`scripts/setup-gcp.ps1`)
+
+Instead of clicking through every Console screen manually, run **`scripts/setup-gcp.ps1`** from a PowerShell terminal where `gcloud` is installed and logged in (`gcloud auth login`):
+
+```powershell
+.\scripts\setup-gcp.ps1 `
+  -TargetProjectId "tillig-nest-instant" `
+  -SdmProjectId "<your-device-access-uuid>" `
+  -ReleaseSha1 "<your-release-keystore-sha1>"
+```
+
+*(If `.env` already has `NEST_SDM_PROJECT_ID` or `my-upload-key.jks` is in the repo root, the script auto-detects them.)*
+
+The script is **resilient and idempotent**—it inspects existing resources before creating anything new, and performs all of the following:
+1. Removes NestInstant's Firebase Android app (`immediate=true`), old named Firestore database, and cross-project IAM bindings from `gen-lang-client-0924208083` (without deleting the default project itself).
+2. Enables all required GCP/Firebase APIs in `tillig-nest-instant`.
+3. Ensures Firebase + Firestore Native (`(default)`) exist in `tillig-nest-instant` and deploys `firestore.rules`.
+4. Registers `com.aistudio.nestinstant.xrtkqz` + your release/debug SHA-1 fingerprints and regenerates `app/google-services.json` and `app/src/main/res/values/firebase_applet_config.xml`.
+5. Creates/reuses `nestinstant-relay-sa` and `nestinstant-pubsub-invoker` service accounts, deploys `/backend/relay` to Cloud Run (`--min-instances=0 --no-allow-unauthenticated`), and creates or updates the `nestinstant-doorbell` Pub/Sub Push subscription with OIDC auth, `10m` retention, and `Never expire`.
+
+> **Note:** Google Auth Platform consent screen (`Testing` + `Test users`), **Custom URI scheme** toggle, and enabling the **Google** provider under Firebase **Authentication → Sign-in method** are flagged cleanly at the end of the script if not yet enabled (Google does not expose a `gcloud` command for OAuth consent screens).
 
 ---
 
@@ -36,7 +60,7 @@ If you already set up the earlier phone-side Pub/Sub polling version, apply thes
    - *(Optional cleanup)* Remove per-user **Pub/Sub Subscriber** (`roles/pubsub.subscriber`) IAM bindings from your personal Google account(s)—phones no longer call `pubsub.googleapis.com`.
    - *(Optional cleanup)* Remove `https://www.googleapis.com/auth/pubsub` from Google Auth Platform **Data Access → Scopes** if listed.
 2. **Add**:
-   - In **Firebase Console** (`gen-lang-client-0924208083`), enable **Google** under **Authentication → Sign-in method**, and add your **release keystore SHA-1** (and SHA-256) to the Android app `com.aistudio.nestinstant.xrtkqz` (download an updated `app/google-services.json` if needed—see Section 4.3).
+   - In **Firebase Console** (`tillig-nest-instant`), enable **Google** under **Authentication → Sign-in method**, and add your **release keystore SHA-1** (and SHA-256) to the Android app `com.aistudio.nestinstant.xrtkqz` (the setup script downloads an updated `app/google-services.json` automatically—see Section 4.3).
    - Deploy the Node.js relay in `/backend/relay` to **Google Cloud Run** (Section 6.1) with `FIRESTORE_DATABASE_ID` and `FIREBASE_PROJECT_ID`, and grant its runtime service account Firestore + FCM permissions.
 3. **Change**:
    - Switch your Cloud Pub/Sub subscription from **Pull** to **Push** targeting `https://<your-cloud-run-url>/pubsub-push` with OIDC authentication enabled (Section 6.2).
@@ -54,8 +78,8 @@ Do **not** change these identifiers unless you also update Google Cloud OAuth, F
 | Kotlin / Resource `namespace` | `com.example` | `app/build.gradle.kts` |
 | OAuth Redirect URI | `com.aistudio.nestinstant.xrtkqz:/oauth2redirect` | `AndroidManifest.xml`, `NestOAuthManager.kt` |
 | Nest OAuth Scope | `https://www.googleapis.com/auth/sdm.service` | `NestOAuthManager.kt` |
-| Firebase Project ID | `gen-lang-client-0924208083` (Project `#213901028365`) | `app/google-services.json` |
-| Firestore Database ID | `ai-studio-android-nestinst-96bf11a6-f40e-4236-a2f7-fd8f07bc199c` | `app/src/main/res/values/firebase_applet_config.xml` |
+| Dedicated GCP & Firebase Project ID | `tillig-nest-instant` | `app/google-services.json` |
+| Firestore Database ID | `(default)` | `app/src/main/res/values/firebase_applet_config.xml` |
 | Min / Target / Compile SDK | `24` / `36` / `36` | `app/build.gradle.kts` |
 | Release Key Alias | `upload` | `app/build.gradle.kts` |
 | CI Workflow | `.github/workflows/release.yml` | GitHub Actions |
@@ -64,16 +88,14 @@ Build-time configuration values are injected via the **Secrets Gradle Plugin** (
 
 ---
 
-## 2. Google Cloud & Firebase Projects (Zero-Cost Hobby Setup)
+## 2. Single Unified Google Cloud & Firebase Project (Zero-Cost Hobby Setup)
 
-Two logical resources are involved:
+All NestInstant cloud resources live in a single dedicated GCP/Firebase project (**`tillig-nest-instant`**):
 
-1. **Firebase Project (`gen-lang-client-0924208083`)** — Already provisioned with Firebase Authentication, Cloud Firestore (named database `ai-studio-android-nestinst-96bf11a6-f40e-4236-a2f7-fd8f07bc199c`), and Firebase Cloud Messaging (FCM).
-   - **Cost**: Spark/free quotas cover FCM (unlimited free pushes), Firebase Auth (Google Sign-In is free), and Firestore (`50K reads / 20K writes / 20K deletes` per day free; hobby doorbell sync uses only a few writes per day).
-2. **Google Cloud Project for Device Access, Pub/Sub & Cloud Run** — Can be your existing Nest GCP project (recommended so you don't recreate Device Access) or the same project if unified:
-   - **Pub/Sub**: 10 GiB/month free per billing account (~$0/month for ~1 KB doorbell chimes).
-   - **Cloud Run**: 2 million requests/month + 180,000 vCPU-seconds/month free tier; with `--min-instances 0`, idle cost is **$0/month**.
-   - **Artifact Registry**: 0.5 GB free container storage (delete old container images periodically if deploying repeatedly).
+- **Firebase Authentication & Cloud Firestore (`(default)`)**: Spark/free quotas cover Firebase Auth (Google Sign-In is free), FCM (unlimited free pushes), and Firestore (`50K reads / 20K writes / 20K deletes` and `1 GiB` per day free; hobby doorbell sync uses only a few writes per day).
+- **Pub/Sub**: 10 GiB/month free per billing account (~$0/month for ~1 KB doorbell chimes).
+- **Cloud Run**: 2 million requests/month + 180,000 vCPU-seconds/month free tier; with `--min-instances 0`, idle cost is **$0/month**.
+- **Artifact Registry**: 0.5 GB free container storage (delete old container images periodically if deploying repeatedly).
 
 Set a $1 billing budget alert in GCP Billing for peace of mind.
 
@@ -81,12 +103,12 @@ Set a $1 billing budget alert in GCP Billing for peace of mind.
 
 ## 3. Enable Required Google Cloud APIs
 
-In your GCP project (and Firebase project if separate), enable via **APIs & Services → Library** (or `gcloud services enable`):
+Run `scripts/setup-gcp.ps1` (recommended) or enable in **`tillig-nest-instant`** via **APIs & Services → Library** / `gcloud services enable`:
 
 1. **Smart Device Management API** (`smartdevicemanagement.googleapis.com`) — Lists Nest devices, negotiates WebRTC/RTSP streams, and generates doorbell snapshots.
 2. **Cloud Pub/Sub API** (`pubsub.googleapis.com`) — Receives Nest `sdm-prod` events and pushes them to Cloud Run.
 3. **Cloud Run Admin API** (`run.googleapis.com`), **Cloud Build API** (`cloudbuild.googleapis.com`), and **Artifact Registry API** (`artifactregistry.googleapis.com`) — Builds and hosts `/backend/relay`.
-4. **Cloud Firestore API** (`firestore.googleapis.com`) & **Firebase Cloud Messaging API** (`fcm.googleapis.com`) — Enabled in Firebase project `gen-lang-client-0924208083` so the relay can read `pushRegistrations` and send FCM messages.
+4. **Cloud Firestore API** (`firestore.googleapis.com`), **Firebase Management API** (`firebase.googleapis.com`), **Firebase Rules API** (`firebaserules.googleapis.com`), **Identity Toolkit API** (`identitytoolkit.googleapis.com`), and **Firebase Cloud Messaging API** (`fcm.googleapis.com`) — Powers Auth, `pushRegistrations` storage, and FCM delivery.
 
 ---
 
@@ -120,13 +142,12 @@ NestInstant uses Authorization Code flow with **PKCE** (`code_challenge_method=S
 
 NestInstant uses Jetpack **Credential Manager** (`GetSignInWithGoogleOption` using `R.string.default_web_client_id`) to sign into Firebase Auth so phones can securely manage their own `pushRegistrations` document in Firestore:
 
-1. Open [Firebase Console](https://console.firebase.google.com/) → project **`gen-lang-client-0924208083`**.
+1. Open [Firebase Console](https://console.firebase.google.com/) → project **`tillig-nest-instant`**.
 2. Go to **Authentication → Sign-in method → Google**, click **Enable**, choose a support email, and save.
 3. Go to **Project settings → General → Your apps → `com.aistudio.nestinstant.xrtkqz`**:
-   - Click **Add fingerprint** and add the **SHA-1** (and **SHA-256**) from your **release upload keystore** (`my-upload-key.jks`).
-   - *(The debug SHA-1 `CB:7D:2A:8C:C9:42:0B:09:97:50:9A:8D:D0:F9:EA:5A:29:52:39:F2` is already registered for debug builds.)*
-   - **CRITICAL**: Without the release keystore SHA-1 registered in Firebase, Google Sign-In / Credential Manager will fail on release APKs signed by GitHub Actions.
-4. Re-download `google-services.json` into `app/google-services.json` (and commit it, or Base64-encode it into the optional `GOOGLE_SERVICES_JSON_BASE64` GitHub secret).
+   - Ensure the **SHA-1** from your **release upload keystore** (`my-upload-key.jks`) and `debug.keystore` (`CB:7D:2A:8C:C9:42:0B:09:97:50:9A:8D:D0:F9:EA:5A:29:52:39:F2`) are listed (done automatically by `scripts/setup-gcp.ps1`).
+   - **CRITICAL**: Without the release keystore SHA-1 registered in Firebase, Google Sign-In / Credential Manager will fail on release APKs signed by GitHub Actions. If you previously created a separate manual Android OAuth Client in Google Auth Platform with the same `(com.aistudio.nestinstant.xrtkqz, release SHA-1)`, delete the duplicate manual client first so Firebase can manage that `(packageName, SHA-1)` OAuth client cleanly (and enable **Custom URI scheme** on the Firebase-managed client).
+4. Re-download `google-services.json` into `app/google-services.json` (done automatically by `scripts/setup-gcp.ps1`), and commit it or Base64-encode it into `GOOGLE_SERVICES_JSON_BASE64`.
 
 ---
 
@@ -149,18 +170,24 @@ NestInstant uses Jetpack **Credential Manager** (`GetSignInWithGoogleOption` usi
 
 ### 6.1 Deploy `/backend/relay` to Cloud Run (Zero Idle Cost)
 
-From the repository root, deploy the lightweight Node.js 22 relay (`backend/relay/`) with unauthenticated public access **disabled** (only Pub/Sub OIDC tokens are accepted):
+`scripts/setup-gcp.ps1` automates all steps in Section 6. To run manually from the repository root with unauthenticated public access **disabled** (only Pub/Sub OIDC tokens are accepted):
 
 ```bash
-export RELAY_GCP_PROJECT="<your-gcp-project-id>"
+export RELAY_GCP_PROJECT="tillig-nest-instant"
 export RELAY_REGION="us-central1"
-export FIREBASE_PROJECT_ID="gen-lang-client-0924208083"
-export FIRESTORE_DATABASE_ID="ai-studio-android-nestinst-96bf11a6-f40e-4236-a2f7-fd8f07bc199c"
+export FIREBASE_PROJECT_ID="tillig-nest-instant"
+export FIRESTORE_DATABASE_ID="(default)"
+export RELAY_SA="nestinstant-relay-sa@${RELAY_GCP_PROJECT}.iam.gserviceaccount.com"
+
+gcloud iam service-accounts create nestinstant-relay-sa \
+  --project "$RELAY_GCP_PROJECT" \
+  --display-name "NestInstant Cloud Run Push Relay"
 
 gcloud run deploy nestinstant-push-relay \
   --project "$RELAY_GCP_PROJECT" \
   --region "$RELAY_REGION" \
   --source backend/relay \
+  --service-account "$RELAY_SA" \
   --no-allow-unauthenticated \
   --min-instances 0 \
   --max-instances 3 \
@@ -168,15 +195,11 @@ gcloud run deploy nestinstant-push-relay \
   --set-env-vars "FIRESTORE_DATABASE_ID=${FIRESTORE_DATABASE_ID},FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID}"
 ```
 
-Note the Cloud Run **Service URL** printed at the end (e.g. `https://nestinstant-push-relay-xxxx-uc.a.run.app`) and the **runtime Service Account** used by Cloud Run (default: `<project-number>-compute@developer.gserviceaccount.com`, or create a dedicated service account `nestinstant-relay@...`).
+#### Grant the Relay Permissions in `tillig-nest-instant`
 
-#### Grant the Relay Permissions on Firebase Project `gen-lang-client-0924208083`
-
-Because the relay reads Firestore (`pushRegistrations`) and sends FCM messages on `gen-lang-client-0924208083`, grant that Cloud Run runtime service account least-privilege access on **`gen-lang-client-0924208083`**:
+Because the relay reads Firestore (`pushRegistrations`) and sends FCM messages, grant its dedicated runtime service account least-privilege access:
 
 ```bash
-export RELAY_SA="<your-cloud-run-service-account-email>"
-
 gcloud projects add-iam-policy-binding "$FIREBASE_PROJECT_ID" \
   --member="serviceAccount:${RELAY_SA}" \
   --role="roles/datastore.user"
@@ -240,10 +263,10 @@ Multi-user alert isolation is enforced at **two independent layers**:
    - FCM messages contain **data only** (`type`, `deviceId`, `eventId`, `timestampMs`, `dedupKey`)—no snapshot URLs or camera names in transit.
    - `NestFirebaseMessagingService` verifies that (a) a Nest session is signed in, (b) `doorbellAlertsEnabled` is enabled, (c) `deviceId` exists in that user's local Room camera cache, and (d) the event is fresh (`<= 2 minutes`) and not duplicated before fetching any snapshot with the device's own OAuth token and showing the notification.
 
-If you recreate the Firebase project from scratch, deploy `firestore.rules` with Firebase CLI:
+If you recreate the Firebase project from scratch, `scripts/setup-gcp.ps1` deploys `firestore.rules` automatically, or you can deploy with Firebase CLI:
 
 ```bash
-firebase deploy --only firestore:rules --project gen-lang-client-0924208083
+firebase deploy --only firestore:rules --project tillig-nest-instant
 ```
 
 ---
