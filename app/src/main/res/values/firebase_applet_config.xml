@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-nestinst-96bf11a6-f40e-4236-a2f7-fd8f07bc199c</string>
+    <string name="firestore_database_id" translatable="false">(default)</string>
 </resources>
