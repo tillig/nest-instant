@@ -793,13 +793,18 @@ $subCheck = Invoke-GCloud -AllowFailure -Args @(
     "--project=$TargetProjectId", "--format=json"
 )
 
+$pubsubTopicNotFound = $false
+$subActionArgs = $null
+$subActionVerb = ""
+
 if ($subCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($subCheck.Output)) {
     $subObj = $subCheck.Output | ConvertFrom-Json
     $existingTopic = [string](Get-Prop $subObj "topic" "")
     if ($existingTopic -ne $SdmTopic) {
         Write-Warn "Existing subscription points to '$existingTopic' instead of '$SdmTopic'; recreating cleanly..."
         $null = Invoke-GCloud -Args @("pubsub", "subscriptions", "delete", $PubSubSubscriptionId, "--project=$TargetProjectId", "--quiet")
-        $null = Invoke-GCloud -Args @(
+        $subActionVerb = "Recreated"
+        $subActionArgs = @(
             "pubsub", "subscriptions", "create", $PubSubSubscriptionId,
             "--project=$TargetProjectId",
             "--topic=$SdmTopic",
@@ -809,7 +814,6 @@ if ($subCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($subCheck.Ou
             "--expiration-period=never",
             "--ack-deadline=30"
         )
-        Write-Ok "Recreated Pub/Sub Push subscription '$PubSubSubscriptionId'"
     } else {
         $null = Invoke-GCloud -Args @(
             "pubsub", "subscriptions", "modify-push-config", $PubSubSubscriptionId,
@@ -831,7 +835,8 @@ if ($subCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($subCheck.Ou
         Write-Ok "Updated existing Pub/Sub Push subscription '$PubSubSubscriptionId'"
     }
 } else {
-    $null = Invoke-GCloud -Args @(
+    $subActionVerb = "Created"
+    $subActionArgs = @(
         "pubsub", "subscriptions", "create", $PubSubSubscriptionId,
         "--project=$TargetProjectId",
         "--topic=$SdmTopic",
@@ -841,7 +846,18 @@ if ($subCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($subCheck.Ou
         "--expiration-period=never",
         "--ack-deadline=30"
     )
-    Write-Ok "Created Pub/Sub Push subscription '$PubSubSubscriptionId'"
+}
+
+if ($null -ne $subActionArgs) {
+    $subCreateRes = Invoke-GCloud -AllowFailure -Args $subActionArgs
+    if ($subCreateRes.ExitCode -eq 0) {
+        Write-Ok "$subActionVerb Pub/Sub Push subscription '$PubSubSubscriptionId'"
+    } elseif ($subCreateRes.Output -match 'Resource not found') {
+        $pubsubTopicNotFound = $true
+        Write-Warn "SDM topic '$SdmTopic' does not exist yet (Pub/Sub Events is likely Disabled in Google Device Access Console)."
+    } else {
+        throw "gcloud $($subActionArgs -join ' ') failed (exit $($subCreateRes.ExitCode)):`n$($subCreateRes.Output)"
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -853,7 +869,11 @@ Write-Host "============================================================" -Foreg
 Write-Host "Project ID          : $TargetProjectId (#$TargetProjectNumber)"
 Write-Host "Firestore Database  : $FirestoreDatabaseId (rules deployed)"
 Write-Host "Cloud Run Relay URL : $RelayUrl"
-Write-Host "Pub/Sub Subscription: projects/$TargetProjectId/subscriptions/$PubSubSubscriptionId"
+if ($pubsubTopicNotFound) {
+    Write-Host "Pub/Sub Subscription: PENDING (enable Pub/Sub topic in Device Access Console, then re-run)" -ForegroundColor Yellow
+} else {
+    Write-Host "Pub/Sub Subscription: projects/$TargetProjectId/subscriptions/$PubSubSubscriptionId"
+}
 Write-Host "Pub/Sub SDM Topic   : $SdmTopic"
 Write-Host "Updated Repo Files  : app/google-services.json, app/src/main/res/values/firebase_applet_config.xml"
 
@@ -867,6 +887,9 @@ if ($androidClients.Count -gt 0) {
 }
 
 $manualItems = @()
+if ($pubsubTopicNotFound) {
+    $manualItems += "Enable 'Pub/Sub topic' (Events) in Device Access Console (https://console.nest.google.com/device-access/project/$SdmProjectId), then re-run this script so it creates the '$PubSubSubscriptionId' push subscription."
+}
 if (-not $isGoogleAuthEnabled) {
     $manualItems += "Enable Google Sign-In in Firebase Console: https://console.firebase.google.com/project/$TargetProjectId/authentication/providers (then re-run this script so google-services.json picks up default_web_client_id)."
 } elseif (-not $hasWebClientId) {
