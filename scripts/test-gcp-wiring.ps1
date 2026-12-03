@@ -168,9 +168,26 @@ function Invoke-HttpRaw {
 Write-Step "1. Verifying local Android Firebase config files"
 
 $androidClientIds = @()
+$localWebClientId = ""
+$ghNames = @()
+if (Get-Command gh -ErrorAction SilentlyContinue) {
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $ghSecretJson = (& gh secret list --json name 2>$null | Out-String).Trim()
+    $ghCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if ($ghCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($ghSecretJson)) {
+        $ghNames = @(($ghSecretJson | ConvertFrom-Json) | ForEach-Object { Get-Prop $_ "name" "" } | Where-Object { $_ })
+    }
+}
+
 $gsPath = Join-PathParts -Base $RepoRoot -Parts @("app", "google-services.json")
 if (-not (Test-Path $gsPath)) {
-    Write-FailItem "Missing $gsPath"
+    if ("GOOGLE_SERVICES_JSON_BASE64" -in $ghNames) {
+        Write-WarnItem "Missing local $gsPath (CI uses GitHub secret GOOGLE_SERVICES_JSON_BASE64; pull latest or run .\scripts\setup-gcp.ps1 if building locally)"
+    } else {
+        Write-FailItem "Missing $gsPath (run .\scripts\setup-gcp.ps1 to download it for '$TargetProjectId')"
+    }
 } else {
     $gs = (Get-Content -Path $gsPath -Raw -Encoding UTF8) | ConvertFrom-Json
     $gsProjId = [string](Get-Prop (Get-Prop $gs "project_info") "project_id" "")
@@ -193,7 +210,6 @@ if (-not (Test-Path $gsPath)) {
         Write-FailItem "No Android OAuth client (client_type=1) found in google-services.json"
     }
 
-    $localWebClientId = ""
     if ($webClients.Count -gt 0) {
         $localWebClientId = [string](Get-Prop $webClients[0] "client_id" "")
         Write-Pass "Found Web OAuth client (default_web_client_id / client_type=3): $localWebClientId"
@@ -220,24 +236,16 @@ if (Test-Path $envPath) {
     }
 }
 
-if (Get-Command gh -ErrorAction SilentlyContinue) {
-    $prevPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    $ghSecretJson = (& gh secret list --json name 2>$null | Out-String).Trim()
-    $ghCode = $LASTEXITCODE
-    $ErrorActionPreference = $prevPref
-    if ($ghCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($ghSecretJson)) {
-        $ghNames = @(($ghSecretJson | ConvertFrom-Json) | ForEach-Object { Get-Prop $_ "name" "" } | Where-Object { $_ })
-        $requiredSecrets = @("NEST_SDM_PROJECT_ID", "NEST_OAUTH_CLIENT_ID", "RELEASE_KEYSTORE_BASE64", "KEYSTORE_PASSWORD", "KEY_PASSWORD")
-        $missingSecrets = @($requiredSecrets | Where-Object { $_ -notin $ghNames })
-        if ($missingSecrets.Count -eq 0) {
-            Write-Pass "All 5 required GitHub repository secrets are set (if NEST_OAUTH_CLIENT_ID changed, run setup-github-secrets.ps1 to update it)"
-        } else {
-            Write-FailItem "Missing GitHub repository secret(s): $($missingSecrets -join ', '). Run .\scripts\setup-github-secrets.ps1."
-        }
-        if ("GOOGLE_SERVICES_JSON_BASE64" -in $ghNames) {
-            Write-WarnItem "GitHub secret GOOGLE_SERVICES_JSON_BASE64 is set; CI overwrites app/google-services.json with it. If it still holds gen-lang-client-0924208083, run .\scripts\setup-github-secrets.ps1 -IncludeGoogleServicesBase64 (or delete that secret)."
-        }
+if ($ghNames.Count -gt 0) {
+    $requiredSecrets = @("NEST_SDM_PROJECT_ID", "NEST_OAUTH_CLIENT_ID", "RELEASE_KEYSTORE_BASE64", "KEYSTORE_PASSWORD", "KEY_PASSWORD")
+    $missingSecrets = @($requiredSecrets | Where-Object { $_ -notin $ghNames })
+    if ($missingSecrets.Count -eq 0) {
+        Write-Pass "All 5 required GitHub repository secrets are set (if NEST_OAUTH_CLIENT_ID changed, run setup-github-secrets.ps1 to update it)"
+    } else {
+        Write-FailItem "Missing GitHub repository secret(s): $($missingSecrets -join ', '). Run .\scripts\setup-github-secrets.ps1."
+    }
+    if ("GOOGLE_SERVICES_JSON_BASE64" -in $ghNames) {
+        Write-Pass "GitHub secret GOOGLE_SERVICES_JSON_BASE64 is set (run .\scripts\setup-github-secrets.ps1 anytime to refresh it from app/google-services.json)"
     }
 }
 

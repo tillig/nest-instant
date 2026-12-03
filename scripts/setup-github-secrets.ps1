@@ -10,7 +10,7 @@
       - RELEASE_KEYSTORE_BASE64
       - KEYSTORE_PASSWORD
       - KEY_PASSWORD
-      - GOOGLE_SERVICES_JSON_BASE64 (optional; only set if -IncludeGoogleServicesBase64 is passed)
+      - GOOGLE_SERVICES_JSON_BASE64 (auto-synced when app/google-services.json targets your Firebase project; pass -SkipGoogleServicesBase64 to skip)
 
 .EXAMPLE
     .\scripts\setup-github-secrets.ps1
