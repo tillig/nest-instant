@@ -4,22 +4,44 @@ NestInstant is an Android app plus a small Cloud Run relay that turns Nest doorb
 
 ## How a Doorbell Alert Travels
 
-```text
-Doorbell press
-  -> Device Access publishes to its Pub/Sub topic
-  -> Push subscription (OIDC) calls the Cloud Run relay at /pubsub-push
-  -> Relay finds phones registered for that device in Firestore pushRegistrations
-  -> High-priority FCM data message
-  -> NestFirebaseMessagingService checks ownership and freshness, then posts the notification
+```mermaid
+sequenceDiagram
+    participant Phone as NestInstant app
+    participant Firestore as Firestore pushRegistrations
+    participant Doorbell
+    participant SDM as Device Access
+    participant PubSub as Pub/Sub subscription
+    participant Relay as Cloud Run relay
+    participant FCM as Firebase Cloud Messaging
+
+    Note over Phone,Firestore: Once, after sign-in
+    Phone->>Firestore: Register FCM token and owned camera IDs
+    Note over Doorbell,Phone: Every ring
+    Doorbell->>SDM: Chime
+    SDM->>PubSub: Publish DoorbellChime event
+    PubSub->>Relay: POST /pubsub-push with OIDC token
+    Relay->>Firestore: Find phones registered for the device
+    Relay->>FCM: High-priority data message
+    FCM->>Phone: Wake NestFirebaseMessagingService
+    Phone->>Phone: Check ownership and freshness, then notify
 ```
 
-Phones register themselves after signing in. The Nest sign-in requests `openid email` along with the Nest scope, and the app uses the resulting Google ID token to sign into Firebase, so the user signs in once.
+The Nest sign-in requests `openid email` along with the Nest scope, and the app uses the resulting Google ID token to sign into Firebase for the registration, so the user signs in once.
+
+## Consoles
+
+The deployment's manual steps link straight to the right page for your project. For everything else:
+
+- [Google Cloud console](https://console.cloud.google.com/), including [OAuth clients](https://console.cloud.google.com/auth/clients), the [OAuth audience and test users](https://console.cloud.google.com/auth/audience), [Cloud Run](https://console.cloud.google.com/run), [Pub/Sub subscriptions](https://console.cloud.google.com/cloudpubsub/subscription/list), and the [relay logs](https://console.cloud.google.com/logs/query)
+- [Firebase console](https://console.firebase.google.com/), for Authentication sign-in providers, the Android app and its signing certificates, Firestore, and Cloud Messaging
+- [Device Access Console](https://console.nest.google.com/device-access), for the Smart Device Management project, its OAuth client ID, and its Pub/Sub topic
+- [Nest partner connections](https://nestservices.google.com/partnerconnections), to see or revoke which cameras the app can access
 
 ## Setting Up a Project
 
 Prerequisites: PowerShell 7, `gcloud` signed in with `gcloud auth login`, `gh` signed in, and a JDK for `keytool`.
 
-1. Create a Google Cloud project and a [Device Access](https://console.nest.google.com/device-access) project. Turn on Pub/Sub events in the Device Access project.
+1. Create a Google Cloud project and a Device Access project. Turn on Pub/Sub events in the Device Access project.
 1. Put the release keystore at `my-upload-key.jks` in the repository root, or pass `-KeystorePath`. Create one with `keytool -genkeypair -keystore my-upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000` only if you have never published a build, because installed phones only accept updates signed by the same key.
 1. Run the deployment, which also validates everything it built:
 
@@ -27,7 +49,7 @@ Prerequisites: PowerShell 7, `gcloud` signed in with `gcloud auth login`, `gh` s
    ./scripts/Deploy-NestInstant.ps1 -ProjectId my-project -SdmProjectId <device-access-id> -KeystorePassword (Read-Host -AsSecureString)
    ```
 
-1. Do the manual steps it lists. Google has no API for the OAuth audience and test users, the custom URI scheme setting on the Android client, or the client ID in the Device Access project. Then run the deployment again until it lists none of its own errors.
+1. Do the manual steps it lists. Google has no API for the OAuth audience and test users, the custom URI scheme setting on the Android client, or the client ID in the Device Access project. Run the deployment again afterward. It always repeats the reminder to confirm those settings, but every other step should be gone.
 1. Publish the configuration to GitHub Actions. The release keystore and its passwords become secrets. Everything else is already public inside the APK, so it becomes readable variables that `Test-NestInstant.ps1` can compare with your local build:
 
    ```powershell
@@ -49,10 +71,16 @@ Copy `.env.example` to `.env`, or let the deployment write it, then:
 ```bash
 ./gradlew :app:testDebugUnitTest
 node --test backend/relay/test/relay.test.js
+```
+
+The Firestore rules tests need the [Firebase CLI](https://firebase.google.com/docs/cli) and the rules testing library:
+
+```bash
+npm install --no-save @firebase/rules-unit-testing
 firebase emulators:exec --only firestore --project demo-test "node --test firestore.test.js"
 ```
 
-Pull requests run the tests. Merging to `main` builds, signs, and publishes a GitHub release that phones install through Obtainium.
+Pull requests run the Android, relay, and script tests. Merging to `main` builds, signs, and publishes a GitHub release that phones install through Obtainium.
 
 ## AI Instructions
 

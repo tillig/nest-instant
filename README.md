@@ -22,7 +22,7 @@
   - Toggle speaker mute per camera, or tap the microphone button on supported WebRTC cameras/doorbells for two-way talk.
 - **Picture-in-Picture (PiP) & Home Screen Shortcut**:
   - Float a live feed over other apps using Picture-in-Picture.
-  - Long-press the NestInstant app icon on your Android launcher and drag **Doorbell Live** to your home screen for one-tap instant access to your pinned doorbell.
+  - Long-press the NestInstant app icon on your Android launcher and drag **Instant Doorbell Feed** to your home screen for one-tap instant access to your pinned doorbell.
 - **Instant Doorbell Push Notifications (Even When App Is Closed)**:
   - Powered by Google Cloud Pub/Sub + a lightweight Cloud Run relay + Firebase Cloud Messaging (FCM), NestInstant wakes up reliably—even when the app is closed—to post high-priority doorbell alerts with the doorbell's name, an attached snapshot image (on supported doorbell models), and one-tap deep linking straight into that doorbell's live stream.
 - **Camera Status Indicators**: Displays battery percentage and charging status on battery-powered models, plus clear offline overlays when a camera is unreachable.
@@ -59,9 +59,9 @@
 
 ### First-Time Sign-In
 
-1. Launch **NestInstant** and tap **Connect Google Nest**.
+1. Launch **NestInstant** and tap **Sign in with Google**.
 2. Choose your Google account when prompted.
-3. In the Google Nest Partner Connections screen, toggle **on** access for the cameras and doorbells you want to view and approve permissions.
+3. In the Google Nest Partner Connections screen, toggle **on** access for the cameras and doorbells you want to view and approve permissions. This one sign-in also registers the phone for doorbell alerts.
 4. When returned to NestInstant, your cameras appear on the dashboard and begin streaming automatically.
 
 ### Everyday Controls

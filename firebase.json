@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-nestinst-96bf11a6-f40e-4236-a2f7-fd8f07bc199c",
+      "database": "(default)",
       "rules": "firestore.rules"
     }
   ],
