@@ -1,57 +1,61 @@
 package com.example.notifications
 
 import android.graphics.Bitmap
+import android.util.Log
 import com.example.NestInstantApp
 import com.example.data.model.StreamProtocol
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 class NestFirebaseMessagingService : FirebaseMessagingService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Both callbacks run on a Firebase worker thread, and Firebase stops the service as soon as they
+    // return. Work launched into a scope and left running gets canceled with the service, so block
+    // until it finishes, within Firebase's processing window.
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         val app = application as? NestInstantApp ?: return
-        serviceScope.launch {
-            app.prefsStore.saveFcmToken(token)
-            if (app.pushRegistrationRepository.isPushSignedIn()) {
-                val cameras = app.cameraRepository.getCachedCameras()
-                val alertsEnabled = app.prefsStore.preferencesFlow.first().doorbellAlertsEnabled
-                app.pushRegistrationRepository.syncRegistration(
-                    cameraIds = cameras.map { it.id },
-                    alertsEnabled = alertsEnabled,
-                    explicitToken = token,
-                )
-            }
+        runBlocking {
+            withTimeoutOrNull(TOKEN_SYNC_TIMEOUT_MS) {
+                app.prefsStore.saveFcmToken(token)
+                if (app.pushRegistrationRepository.isPushSignedIn()) {
+                    val cameras = app.cameraRepository.getCachedCameras()
+                    val alertsEnabled = app.prefsStore.preferencesFlow.first().doorbellAlertsEnabled
+                    app.pushRegistrationRepository.syncRegistration(
+                        cameraIds = cameras.map { it.id },
+                        alertsEnabled = alertsEnabled,
+                        explicitToken = token,
+                    )
+                }
+            } ?: Log.w(TAG, "Timed out syncing refreshed FCM token; it will sync on next app launch.")
         }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val app = application as? NestInstantApp ?: return
-        serviceScope.launch {
-            processIncomingPushData(
-                app = app,
-                data = message.data,
-                messageId = message.messageId,
-            )
+        runBlocking {
+            withTimeoutOrNull(MESSAGE_TIMEOUT_MS) {
+                processIncomingPushData(
+                    app = app,
+                    data = message.data,
+                    messageId = message.messageId,
+                )
+            } ?: Log.w(TAG, "Timed out handling push ${message.messageId}.")
         }
     }
 
-    override fun onDestroy() {
-        serviceScope.cancel()
-        super.onDestroy()
-    }
-
     companion object {
+        private const val TAG = "NestFcmService"
+
+        // Firebase allows roughly 10 seconds of work per high-priority message.
+        private const val MESSAGE_TIMEOUT_MS = 9_000L
+        private const val TOKEN_SYNC_TIMEOUT_MS = 9_000L
+
         internal suspend fun processIncomingPushData(
             app: NestInstantApp,
             data: Map<String, String>,
@@ -73,25 +77,25 @@ class NestFirebaseMessagingService : FirebaseMessagingService() {
                 data = data,
                 fallbackMessageId = messageId,
                 nowEpochMs = nowEpochMs,
-            ) ?: return false
+            ) ?: return dropped("not a doorbell chime payload")
 
             if (!event.isFreshEvent(nowEpochMs = nowEpochMs)) {
-                return false
+                return dropped("stale event (${nowEpochMs - event.timestampMs} ms old)")
             }
 
             val prefs = prefsStore.preferencesFlow.first()
             if (!prefs.doorbellAlertsEnabled) {
-                return false
+                return dropped("doorbell alerts are turned off")
             }
 
-            // Ownership & session verification: only alert if signed into Nest and deviceId belongs to this user
-            prefsStore.getAuthSession() ?: return false
+            // Only alert for a signed-in Nest session that owns this device.
+            prefsStore.getAuthSession() ?: return dropped("not signed in to Nest")
             val ownedCamera = cameraRepository.getCachedCameras()
                 .firstOrNull { it.id == event.deviceId }
-                ?: return false
+                ?: return dropped("device ${event.deviceId} is not in the local camera cache")
 
             if (!DoorbellAlertDeduplicator.markIfNew(event.dedupKey)) {
-                return false
+                return dropped("duplicate ${event.dedupKey}")
             }
 
             val canCaptureSnapshot = ownedCamera.supportsEventImage ||
@@ -110,6 +114,11 @@ class NestFirebaseMessagingService : FirebaseMessagingService() {
 
             notifyFn(ownedCamera.displayName, ownedCamera.id, snapshot)
             return true
+        }
+
+        private fun dropped(reason: String): Boolean {
+            Log.i(TAG, "Doorbell push ignored: $reason")
+            return false
         }
     }
 }

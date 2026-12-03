@@ -1,0 +1,42 @@
+# EditorConfig to support per-solution formatting.
+# http://editorconfig.org/
+root = true
+
+[*]
+indent_style = space
+trim_trailing_whitespace = true
+insert_final_newline = true
+
+# Kotlin and Gradle Kotlin DSL - match kotlin.code.style=official in gradle.properties
+[*.{kt,kts}]
+indent_size = 4
+
+# Android resources and manifests - match Android Studio defaults
+[*.xml]
+indent_size = 4
+
+# JavaScript and JSON - match the relay and Firebase tooling
+[*.{js,json,mjs}]
+indent_size = 2
+
+# Firestore security rules - match Firebase Console formatting
+[*.rules]
+indent_size = 2
+
+# Markdown - match markdownlint settings
+[*.{md,markdown}]
+indent_size = 2
+
+# PowerShell - match defaults for New-ModuleManifest and PSScriptAnalyzer Invoke-Formatter
+[*.{ps1,psd1,psm1}]
+indent_size = 4
+charset = utf-8-bom
+
+# Shell scripts, including the Gradle wrapper, must keep LF to run on macOS and Linux
+[{*.sh,gradlew}]
+end_of_line = lf
+indent_size = 4
+
+# YAML - match standard YAML like GitHub Actions
+[*.{yaml,yml}]
+indent_size = 2

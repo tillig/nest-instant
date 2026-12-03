@@ -1,0 +1,12 @@
+name: nest-instant
+version: 1.0.0
+description: AI agent instructions for NestInstant.
+author: Travis Illig
+targets:
+  - claude
+  - gemini
+dependencies:
+  apm: []
+  mcp: []
+includes: auto
+scripts: {}

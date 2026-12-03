@@ -4,17 +4,17 @@ on:
   push:
     branches:
       - main
-      - master
+  # Pull requests run the tests without secrets, so they cannot sign or publish.
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Test, Build & Publish GitHub Release
+  test:
+    name: Test
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,6 +25,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # AGP installs missing SDK packages itself, but only after the licenses are accepted.
       - name: Accept Android SDK licenses
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -33,124 +42,108 @@ jobs:
             SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)
           fi
           { yes || true; } | "$SDKMANAGER" --licenses > /dev/null
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Validate required secrets and Firebase config
-        env:
-          NEST_SDM_PROJECT_ID: ${{ secrets.NEST_SDM_PROJECT_ID }}
-          NEST_OAUTH_CLIENT_ID: ${{ secrets.NEST_OAUTH_CLIENT_ID }}
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-        run: |
-          for var in NEST_SDM_PROJECT_ID NEST_OAUTH_CLIENT_ID RELEASE_KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD; do
-            if [ -z "${!var}" ]; then
-              echo "Error: Required GitHub repository secret '$var' is not set."
-              exit 1
-            fi
-          done
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
-          fi
-          if [ ! -f app/google-services.json ]; then
-            echo "Error: app/google-services.json is missing. Commit app/google-services.json or set GOOGLE_SERVICES_JSON_BASE64."
-            exit 1
-          fi
-          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
-            echo "Error: app/src/main/res/values/firebase_applet_config.xml is missing."
-            exit 1
-          fi
-          node -e '
-            const fs = require("fs");
-            const gs = JSON.parse(fs.readFileSync("app/google-services.json", "utf8"));
-            const projId = gs.project_info?.project_id || "";
-            const projNum = String(gs.project_info?.project_number || "");
-            const nestClientId = process.env.NEST_OAUTH_CLIENT_ID || "";
-            const expectedProjNum = nestClientId.split("-")[0] || "";
-            const sourceHint = process.env.GOOGLE_SERVICES_JSON_BASE64
-              ? "GitHub Secret GOOGLE_SERVICES_JSON_BASE64"
-              : "repo file app/google-services.json";
-            if (!expectedProjNum || projNum !== expectedProjNum) {
-              console.error(`Error: ${sourceHint} is for GCP project "${projId}" (#${projNum}), but NEST_OAUTH_CLIENT_ID belongs to #${expectedProjNum}.`);
-              console.error("Fix: Run .\\scripts\\setup-gcp.ps1 and .\\scripts\\setup-github-secrets.ps1, then rebuild.");
-              process.exit(1);
-            }
-            const oauthClients = gs.client?.[0]?.oauth_client || [];
-            const hasWebClient = oauthClients.some(c => c.client_type === 3 && c.client_id);
-            if (!hasWebClient) {
-              console.error(`Error: ${sourceHint} is missing default_web_client_id (client_type=3). Enable Google Sign-In in Firebase Console and re-run .\\scripts\\setup-gcp.ps1 + .\\scripts\\setup-github-secrets.ps1.`);
-              process.exit(1);
-            }
-            const hasMatchingAndroid = oauthClients.some(c => c.client_type === 1 && c.client_id === nestClientId);
-            if (!hasMatchingAndroid) {
-              console.warn(`Warning: ${sourceHint} does not list Android client_id=${nestClientId} under oauth_client (client_type=1). Found: ${oauthClients.filter(c => c.client_type === 1).map(c => c.client_id).join(", ")}`);
-            }
-            const xmlPath = "app/src/main/res/values/firebase_applet_config.xml";
-            const xml = fs.readFileSync(xmlPath, "utf8");
-            if (projId !== "gen-lang-client-0924208083" && xml.includes("ai-studio-android-nestinst-")) {
-              console.log("Updating firebase_applet_config.xml to (default) for project " + projId);
-              fs.writeFileSync(xmlPath, "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>\n<resources>\n    <string name=\"firestore_database_id\" translatable=\"false\">(default)</string>\n</resources>\n");
-            }
-          '
-
-      - name: Generate .env from GitHub Secrets
-        env:
-          NEST_SDM_PROJECT_ID: ${{ secrets.NEST_SDM_PROJECT_ID }}
-          NEST_OAUTH_CLIENT_ID: ${{ secrets.NEST_OAUTH_CLIENT_ID }}
-        run: |
-          {
-            printf 'NEST_SDM_PROJECT_ID=%s\n' "$NEST_SDM_PROJECT_ID"
-            printf 'NEST_OAUTH_CLIENT_ID=%s\n' "$NEST_OAUTH_CLIENT_ID"
-          } > .env
-
-      - name: Decode release signing keystore
-        env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-        run: |
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/my-upload-key.jks"
-
-      - name: Configure CI version and build settings
-        run: |
-          NEW_CODE=$((2 + ${{ github.run_number }}))
-          NEW_NAME="2.0.${{ github.run_number }}"
-          sed -i "s/versionCode = .*/versionCode = $NEW_CODE/" app/build.gradle.kts
-          sed -i "s/versionName = .*/versionName = \"$NEW_NAME\"/" app/build.gradle.kts
-          sed -i '/foojay-resolver-convention/d' settings.gradle.kts
-          echo "RELEASE_TAG=v$NEW_NAME" >> "$GITHUB_ENV"
-          echo "APK_NAME=NestInstant-v$NEW_NAME.apk" >> "$GITHUB_ENV"
 
       - name: Run push relay tests
         run: node --test backend/relay/test/relay.test.js
 
+      - name: Run script tests and analysis
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          $findings = Invoke-ScriptAnalyzer -Path ./scripts -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          if ($findings) { $findings | Format-Table -AutoSize | Out-String | Write-Error; exit 1 }
+          $configuration = New-PesterConfiguration
+          $configuration.Run.Path = './scripts/test'
+          $configuration.Run.Exit = $true
+          Invoke-Pester -Configuration $configuration
+
+      # google-services.json is generated per project and not committed; the unit tests only
+      # need its shape, so a fixture stands in when the secret is unavailable.
+      - name: Provide Firebase configuration
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          else
+            cp .github/ci/google-services.json app/google-services.json
+          fi
+
+      # The toolchain resolver is unused (no toolchain is declared) and has failed to resolve in CI.
+      - name: Remove unused toolchain resolver
+        run: sed -i '/foojay-resolver-convention/d' settings.gradle.kts
+
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+  release:
+    name: Build & Publish GitHub Release
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # AGP installs missing SDK packages itself, but only after the licenses are accepted.
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          fi
+          { yes || true; } | "$SDKMANAGER" --licenses > /dev/null
+
+      - name: Write build configuration from secrets
+        env:
+          NEST_SDM_PROJECT_ID: ${{ secrets.NEST_SDM_PROJECT_ID }}
+          NEST_OAUTH_CLIENT_ID: ${{ secrets.NEST_OAUTH_CLIENT_ID }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          printf 'NEST_SDM_PROJECT_ID=%s\nNEST_OAUTH_CLIENT_ID=%s\n' "$NEST_SDM_PROJECT_ID" "$NEST_OAUTH_CLIENT_ID" > .env
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/my-upload-key.jks"
+
+      # The same checks Set-NestInstantGitHubSecret.ps1 runs locally, so a bad secret fails here
+      # instead of shipping an APK that cannot sign in.
+      - name: Validate build configuration
+        shell: pwsh
+        run: ./scripts/Test-NestInstant.ps1 -Check Local
+
+      - name: Set version
+        run: |
+          VERSION_NAME="2.0.${{ github.run_number }}"
+          sed -i "s/versionCode = .*/versionCode = $((2 + ${{ github.run_number }}))/" app/build.gradle.kts
+          sed -i "s/versionName = .*/versionName = \"$VERSION_NAME\"/" app/build.gradle.kts
+          sed -i '/foojay-resolver-convention/d' settings.gradle.kts
+          echo "RELEASE_TAG=v$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "APK_NAME=NestInstant-v$VERSION_NAME.apk" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --no-daemon
-
-      - name: Prepare release APK artifact
         run: |
-          cp app/build/outputs/apk/release/app-release.apk "${{ runner.temp }}/${{ env.APK_NAME }}"
+          ./gradlew :app:assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/$APK_NAME"
 
-      - name: Clean up sensitive workspace files
+      - name: Remove secrets from the workspace
         if: always()
-        run: rm -f .env
+        run: rm -f .env app/google-services.json "$RUNNER_TEMP/my-upload-key.jks"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -158,5 +151,4 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: NestInstant ${{ env.RELEASE_TAG }}
           generate_release_notes: true
-          files: |
-            ${{ runner.temp }}/${{ env.APK_NAME }}
+          files: ${{ runner.temp }}/${{ env.APK_NAME }}

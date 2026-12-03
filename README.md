@@ -9,7 +9,7 @@
 - **Instant Multi-Camera Dashboard**: Automatically connects all online Nest cameras and doorbells as soon as the app opens, placing your pinned camera or doorbell in the top hero view and additional cameras in a grid below.
 - **Low-Latency WebRTC & RTSP Streaming**: Uses peer-to-peer WebRTC for modern Nest cameras/doorbells and low-buffer Media3 RTSP playback for legacy Nest cameras (selectable in Settings).
 - **Automatic Recovery & Rate-Limit Protection**:
-  - A built-in **5-second startup watchdog** retries stalled streams automatically instead of spinning indefinitely.
+  - A startup watchdog retries streams that never produce video instead of spinning indefinitely.
   - Respects Google HTTP 429 `Retry-After` headers and backs off automatically so feeds recover without manual intervention.
   - Supports **pull-to-refresh** on the camera grid at any time.
 - **Full-Screen View with Pan & Zoom**:
@@ -81,7 +81,7 @@ Tap the **gear icon** in the top-right corner of the dashboard to open **Streami
 - **RTSP playback buffer**: Choose between `100 ms` (lowest latency), `150 ms` (balanced), or `400 ms` (extra stability on weaker Wi-Fi) for legacy RTSP cameras.
 - **Doorbell Notifications**:
   - Tap **Enable Doorbell Notifications** (Android 13+) or **Notification Settings** to open Android's notification channel controls (`Doorbell Rings`) and customize sound, vibration, or lock-screen behavior.
-  - Toggle **Doorbell ring alerts** to enable or pause instant background doorbell push notifications on this phone. If your Google account has not yet been linked for push delivery, tap **Sign in with Google for Push Alerts** in this section.
+  - Toggle **Doorbell ring alerts** to enable or pause instant background doorbell push notifications on this phone. The section shows whether this phone is registered for alerts and, if not, why.
 - **Show streaming diagnostics**: Displays protocol tags (`WebRTC` / `RTSP`) and handshake/first-frame latency metrics on camera cards.
 
 ---

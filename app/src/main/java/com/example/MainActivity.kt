@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
                 NestInstantRoot(
                     viewModel = viewModel,
                     isInPictureInPictureMode = inPipMode,
-                    onConnectClick = { viewModel.launchNestConnect(this) },
+                    onConnectClick = { viewModel.launchNestConnect() },
                     onLaunchPartnerAuthBrowser = { uri ->
                         (application as NestInstantApp).oAuthManager.openPartnerAuthBrowser(this, uri)
                             .onFailure { err ->
@@ -85,8 +85,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                     },
-                    onRestoreSilentGoogleSession = { viewModel.restoreSilentGoogleSession(this) },
-                    onSignOut = { viewModel.signOut(this) },
+                    onSignOut = { viewModel.signOut() },
                     onEnterPip = { enterVideoPipMode() },
                 )
             }
@@ -97,11 +96,6 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         viewModel.warmupBrowser(this)
         viewModel.onAppForegrounded()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        viewModel.resumePendingSignInIfAny()
     }
 
     override fun onStop() {
@@ -157,7 +151,6 @@ private fun NestInstantRoot(
     isInPictureInPictureMode: Boolean,
     onConnectClick: () -> Unit,
     onLaunchPartnerAuthBrowser: (Uri) -> Unit,
-    onRestoreSilentGoogleSession: () -> Unit,
     onSignOut: () -> Unit,
     onEnterPip: () -> Unit,
 ) {
@@ -201,12 +194,6 @@ private fun NestInstantRoot(
         }
 
         AuthStatus.SIGNED_IN -> {
-            LaunchedEffect(uiState.isPushAccountLinked) {
-                if (!uiState.isPushAccountLinked) {
-                    onRestoreSilentGoogleSession()
-                }
-            }
-
             LaunchedEffect(uiState.instantDoorbellPendingCameraId) {
                 val targetId = uiState.instantDoorbellPendingCameraId
                 if (targetId != null) {
@@ -226,7 +213,7 @@ private fun NestInstantRoot(
                         uiState = uiState,
                         exoPlayers = exoPlayers,
                         webRtcEngine = viewModel.webRtcEngine,
-                        onRefreshCameras = { viewModel.refreshCameras(silent = false) },
+                        onRefreshCameras = { viewModel.refreshCameras(recoverStalledStreams = true) },
                         onStartStream = { viewModel.startStream(it) },
                         onToggleMute = { viewModel.toggleAudioMute(it) },
                         onSetTwoWayMic = { camId, enabled -> viewModel.setTwoWayMicEnabled(camId, enabled) },

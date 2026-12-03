@@ -87,6 +87,7 @@ test("POST /pubsub-push drops stale chime events older than 120 seconds", async 
   let queried = false;
   const nowMs = Date.parse("2026-12-02T20:05:00.000Z");
   const handler = createRelayHandler({
+    log: () => {},
     nowFn: () => nowMs,
     db: {
       collection() {
@@ -162,10 +163,12 @@ test("POST /pubsub-push fans out high-priority data FCM only to enabled owners a
   };
 
   const nowMs = Date.parse("2026-12-02T20:00:05.000Z");
+  const logs = [];
   const handler = createRelayHandler({
     nowFn: () => nowMs,
     db,
     messaging,
+    log: (severity, message, fields) => logs.push({ severity, message, ...fields }),
   });
 
   const body = makePushBody({
@@ -193,4 +196,54 @@ test("POST /pubsub-push fans out high-priority data FCM only to enabled owners a
     dedupKey: "pubsub-msg-99",
   });
   assert.deepEqual(deletedDocIds, ["doc3"]);
+  assert.equal(sentPayload.android.ttl, 120_000);
+  const relayed = logs.find((l) => l.message === "Chime relayed");
+  assert.equal(relayed.deviceId, "door-front-99");
+  assert.equal(relayed.successCount, 1);
+  assert.deepEqual(relayed.errors, ["messaging/registration-token-not-registered"]);
+  assert.ok(!JSON.stringify(logs).includes("token-alice-1"), "FCM tokens must never be logged");
+});
+
+test("POST /pubsub-push acknowledges a malformed body so Pub/Sub does not redeliver it", async () => {
+  const handler = createRelayHandler({ db: {}, messaging: {}, log: () => {} });
+  const res = createMockRes();
+  await handler(createMockReq("POST", "/pubsub-push", "{not json"), res);
+  assert.equal(res.statusCode, 204);
+});
+
+test("POST /pubsub-push logs a warning when no phone is registered for the doorbell", async () => {
+  const logs = [];
+  const nowMs = Date.parse("2026-12-02T20:00:05.000Z");
+  const handler = createRelayHandler({
+    nowFn: () => nowMs,
+    db: {
+      collection() {
+        return { where() { return { async get() { return { docs: [] }; } }; } };
+      },
+    },
+    messaging: {
+      async sendEachForMulticast() {
+        throw new Error("Should not send");
+      },
+    },
+    log: (severity, message, fields) => logs.push({ severity, message, ...fields }),
+  });
+
+  const body = makePushBody({
+    timestamp: "2026-12-02T20:00:00.000Z",
+    resourceUpdate: {
+      name: "enterprises/p1/devices/door-unregistered",
+      events: { "sdm.devices.events.DoorbellChime.Chime": { eventId: "evt-1" } },
+    },
+  });
+  const res = createMockRes();
+  await handler(createMockReq("POST", "/pubsub-push", body), res);
+
+  assert.equal(res.statusCode, 204);
+  assert.deepEqual(logs, [{
+    severity: "WARNING",
+    message: "Chime has no registered phones",
+    deviceId: "door-unregistered",
+    registrations: 0,
+  }]);
 });

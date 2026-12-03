@@ -154,7 +154,7 @@ class ExampleRobolectricTest {
         assertEquals("S256", uri.getQueryParameter("code_challenge_method"))
         assertEquals("state-123", uri.getQueryParameter("state"))
         assertEquals(
-            "https://www.googleapis.com/auth/sdm.service",
+            "https://www.googleapis.com/auth/sdm.service openid email",
             uri.getQueryParameter("scope"),
         )
         assertEquals("com.aistudio.nestinstant.xrtkqz:/oauth2redirect", uri.getQueryParameter("redirect_uri"))
@@ -1374,7 +1374,7 @@ class ExampleRobolectricTest {
 
             val finalState = vm.uiState.value.streamStateFor("door-1")
             assertTrue("Expected StreamState.Error after watchdog retries, got $finalState", finalState is StreamState.Error)
-            assertTrue((finalState as StreamState.Error).message.contains("5s"))
+            assertTrue((finalState as StreamState.Error).message.contains("did not start"))
             assertEquals(3, generateCalls)
         } finally {
             vmStore.clear()
@@ -1890,6 +1890,71 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `fcmPushService posts the notification before onMessageReceived returns`() {
+        // Firebase stops the service when onMessageReceived returns, so work left running
+        // afterward is canceled and the alert is lost.
+        com.example.notifications.DoorbellAlertDeduplicator.clearForTest()
+        val app = ApplicationProvider.getApplicationContext<NestInstantApp>()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val dao = NestInstantDatabase.getInstance(app).cachedCameraDao()
+        val storeField = NestInstantApp::class.java.getDeclaredField("prefsStore").apply { isAccessible = true }
+        val originalStore = app.prefsStore
+        val sessionStore = InMemorySessionStore(app)
+        storeField.set(app, sessionStore)
+        kotlinx.coroutines.runBlocking {
+            sessionStore.updateDoorbellAlertsEnabled(true)
+            sessionStore.saveAuthSession(
+                AuthSession("tok", "ref", System.currentTimeMillis() + 3_600_000L, "resident@example.com")
+            )
+            dao.replaceAll(
+                listOf(
+                    CachedCameraEntity.fromDomain(
+                        NestCamera(
+                            id = "door-sync",
+                            resourceName = "enterprises/p/devices/door-sync",
+                            displayName = "Porch Doorbell",
+                            roomName = "Porch",
+                            type = CameraDeviceType.DOORBELL,
+                            supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                            supportsTwoWayAudio = true,
+                        )
+                    )
+                )
+            )
+        }
+        try {
+            val service = org.robolectric.Robolectric
+                .buildService(com.example.notifications.NestFirebaseMessagingService::class.java)
+                .create()
+                .get()
+            val message = com.google.firebase.messaging.RemoteMessage.Builder("relay@fcm.googleapis.com")
+                .setMessageId("msg-sync-1")
+                .setData(
+                    mapOf(
+                        "type" to "doorbell_chime",
+                        "deviceId" to "door-sync",
+                        "eventId" to "evt-sync",
+                        "timestampMs" to System.currentTimeMillis().toString(),
+                        "dedupKey" to "dedup-sync-1",
+                    )
+                )
+                .build()
+
+            service.onMessageReceived(message)
+
+            val manager = app.getSystemService(android.app.NotificationManager::class.java)
+            val posted = org.robolectric.Shadows.shadowOf(manager).allNotifications
+            assertEquals(1, posted.size)
+            assertTrue(
+                posted.single().extras.getString(android.app.Notification.EXTRA_TITLE)!!.contains("Porch Doorbell")
+            )
+        } finally {
+            storeField.set(app, originalStore)
+            kotlinx.coroutines.runBlocking { dao.clearAll() }
+        }
+    }
+
+    @Test
     fun `fcmPushService drops alert for unowned camera, signed-out user, disabled alerts, or stale payload`() = runTest {
         com.example.notifications.DoorbellAlertDeduplicator.clearForTest()
         val app = ApplicationProvider.getApplicationContext<NestInstantApp>()
@@ -2245,8 +2310,8 @@ class ExampleRobolectricTest {
 
                 override suspend fun getValidAccessToken(): Result<String> = Result.success("tok-push")
 
-                override suspend fun clearCredentialState(context: Context) {
-                    events.add("clearCredentialState")
+                override suspend fun signOutFirebase() {
+                    events.add("signOutFirebase")
                     sessionFlow.value = null
                 }
             }
@@ -2303,7 +2368,7 @@ class ExampleRobolectricTest {
             assertTrue(vm.uiState.value.isPushSynced)
             assertEquals(1, vm.uiState.value.syncedPushCameraCount)
 
-            vm.signOut(context)
+            vm.signOut()
 
             val signOutDeadline = System.currentTimeMillis() + 3_000L
             while (System.currentTimeMillis() < signOutDeadline &&
@@ -2316,8 +2381,8 @@ class ExampleRobolectricTest {
             }
 
             val unregisterIdx = events.indexOf("unregisterCurrentDevice")
-            val clearCredIdx = events.indexOf("clearCredentialState")
-            assertTrue("Expected unregisterCurrentDevice before clearCredentialState: $events", unregisterIdx in 0 until clearCredIdx)
+            val firebaseSignOutIdx = events.indexOf("signOutFirebase")
+            assertTrue("Expected unregisterCurrentDevice before signOutFirebase: $events", unregisterIdx in 0 until firebaseSignOutIdx)
             assertEquals(com.example.ui.viewmodel.AuthStatus.SIGNED_OUT, vm.uiState.value.authStatus)
             assertTrue(vm.uiState.value.cameras.isEmpty())
             assertFalse(vm.uiState.value.isPushSynced)
@@ -2332,7 +2397,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `viewModel enforces single unified Google and Firebase sign-in during launchNestConnect`() = runTest {
+    fun `launchNestConnect opens Partner Connections directly without a separate Google sign-in`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
             .allowMainThreadQueries()
@@ -2349,19 +2414,12 @@ class ExampleRobolectricTest {
         val webRtcEngine = WebRtcEngine(context)
         val vmStore = androidx.lifecycle.ViewModelStore()
         try {
-            var nextCredResult: com.example.data.auth.CredentialCheckResult =
-                com.example.data.auth.CredentialCheckResult.Unavailable("No Google credential on device.")
             val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
                 override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
                     projectId = "test-project-id",
                     clientId = "test-client-id",
                     hasClientSecret = false,
                 )
-
-                override suspend fun identifyAndSignInGoogleAccount(
-                    activityContext: Context,
-                    silentOnly: Boolean,
-                ): com.example.data.auth.CredentialCheckResult = nextCredResult
             }
             val repo = NestCameraRepository(
                 sdmApi = FakeSdmApiService(),
@@ -2369,17 +2427,6 @@ class ExampleRobolectricTest {
                 cameraDao = db.cachedCameraDao(),
                 prefsStore = prefsStore,
             )
-            val unlinkedRegistrar = object : com.example.data.repository.PushRegistrar {
-                override fun observeIsPushSignedIn(): kotlinx.coroutines.flow.Flow<Boolean> =
-                    kotlinx.coroutines.flow.flowOf(false)
-                override fun isPushSignedIn(): Boolean = false
-                override suspend fun syncRegistration(
-                    cameraIds: List<String>,
-                    alertsEnabled: Boolean,
-                    explicitToken: String?,
-                ): Result<Unit> = Result.success(Unit)
-                override suspend fun unregisterCurrentDevice(): Result<Unit> = Result.success(Unit)
-            }
             val vm = createVmForTest(vmStore) {
                 com.example.ui.viewmodel.NestInstantViewModel(
                     oAuthManager = oauthManager,
@@ -2387,39 +2434,10 @@ class ExampleRobolectricTest {
                     prefsStore = prefsStore,
                     webRtcEngine = webRtcEngine,
                     rtspPlayerManager = rtspManager,
-                    pushRegistrar = unlinkedRegistrar,
                 )
             }
 
-            vm.launchNestConnect(context)
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            assertEquals("No Google credential on device.", vm.uiState.value.authError)
-            assertFalse(vm.uiState.value.isCheckingCredential)
-
-            nextCredResult = com.example.data.auth.CredentialCheckResult.Verified(
-                account = com.example.data.model.VerifiedGoogleAccount(
-                    email = "resident@example.com",
-                    displayName = "Resident",
-                    idToken = "id-tok",
-                ),
-                firebaseAuthError = "Firebase Auth SHA-1 mismatch",
-            )
-            vm.launchNestConnect(context)
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            assertEquals("resident@example.com", vm.uiState.value.verifiedAccountEmail)
-            assertEquals("Firebase Auth SHA-1 mismatch", vm.uiState.value.authError)
-            assertFalse(vm.uiState.value.isCheckingCredential)
-            assertNull(vm.uiState.value.pendingPartnerAuthUri)
-
-            nextCredResult = com.example.data.auth.CredentialCheckResult.Verified(
-                account = com.example.data.model.VerifiedGoogleAccount(
-                    email = "resident@example.com",
-                    displayName = "Resident",
-                    idToken = "id-tok",
-                ),
-                firebaseAuthError = null,
-            )
-            vm.launchNestConnect(context)
+            vm.launchNestConnect()
             val deadline = System.currentTimeMillis() + 2_000L
             while (System.currentTimeMillis() < deadline && vm.uiState.value.pendingPartnerAuthUri == null) {
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
@@ -2428,11 +2446,9 @@ class ExampleRobolectricTest {
             }
             val launchedUri = vm.uiState.value.pendingPartnerAuthUri
             assertEquals("nestservices.google.com", launchedUri?.host)
-            assertNull(launchedUri?.getQueryParameter("login_hint"))
-            assertTrue("Expected PKCE saved, authError=${vm.uiState.value.authError}", savedPkce != null)
+            assertTrue(launchedUri?.getQueryParameter("scope")?.split(" ")?.contains("openid") == true)
+            assertTrue(savedPkce != null)
             assertNull(vm.uiState.value.authError)
-            vm.consumePendingPartnerAuthUri()
-            assertNull(vm.uiState.value.pendingPartnerAuthUri)
         } finally {
             vmStore.clear()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
@@ -2444,55 +2460,107 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `checkProjectMismatch flags cross-project client IDs and allows matching project numbers`() {
+    fun `handleOAuthCallback signs into Firebase with the ID token from the Nest code exchange`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val manager = NestOAuthManager(TokenAndPrefsStore(context), NetworkModule.oAuthApi)
-
-        val mismatch = manager.checkProjectMismatch(
-            webClientId = "213901028365-abc.apps.googleusercontent.com",
-            nestClientId = "815264745616-xyz.apps.googleusercontent.com",
-        )
-        assertTrue(mismatch?.contains("#213901028365") == true)
-        assertTrue(mismatch?.contains("#815264745616") == true)
-
-        assertNull(
-            manager.checkProjectMismatch(
-                webClientId = "815264745616-web.apps.googleusercontent.com",
-                nestClientId = "815264745616-android.apps.googleusercontent.com",
+        val prefsStore = object : InMemorySessionStore(context) {
+            override suspend fun consumePendingPkce(): Pair<String, String> = "verifier-1" to "state-1"
+        }
+        var firebaseIdToken: String? = null
+        val oauthApi = object : com.example.data.remote.GoogleOAuthApiService {
+            override suspend fun exchangeAuthorizationCode(
+                clientId: String,
+                clientSecret: String?,
+                code: String,
+                codeVerifier: String,
+                grantType: String,
+                redirectUri: String,
+            ) = com.example.data.remote.OAuthTokenResponse(
+                accessToken = "access-1",
+                expiresInSeconds = 3600,
+                refreshToken = "refresh-1",
+                idToken = "id-token-1",
             )
+
+            override suspend fun refreshAccessToken(
+                clientId: String,
+                clientSecret: String?,
+                refreshToken: String,
+                grantType: String,
+            ) = throw AssertionError("No refresh expected")
+        }
+        val manager = object : NestOAuthManager(prefsStore, oauthApi) {
+            override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+            override suspend fun signInFirebaseWithIdToken(idToken: String): String {
+                firebaseIdToken = idToken
+                return "resident@example.com"
+            }
+        }
+
+        val result = manager.handleOAuthCallback(
+            android.net.Uri.parse("${NestOAuthManager.REDIRECT_URI}?code=auth-code&state=state-1")
         )
-        assertNull(
-            manager.checkProjectMismatch(
-                webClientId = "test-web-client",
-                nestClientId = "815264745616-android.apps.googleusercontent.com",
-            )
-        )
+
+        assertTrue(result.isSuccess)
+        assertEquals("id-token-1", firebaseIdToken)
+        assertEquals("resident@example.com", result.getOrThrow().accountEmail)
+        assertEquals("refresh-1", prefsStore.getAuthSession()?.refreshToken)
     }
 
     @Test
-    fun `identifyAndSignInGoogleAccount short-circuits on google-services and NEST_OAUTH_CLIENT_ID project mismatch`() = runTest {
+    fun `ensureFirebaseSignedIn restores push sign-in from the refresh token without user interaction`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val prefsStore = TokenAndPrefsStore(context)
-        val webClientId = context.getString(R.string.default_web_client_id).trim()
-        val webProjectNum = webClientId.substringBefore('-', "")
-        val mismatchedProjectNum = if (webProjectNum == "999999999999") "888888888888" else "999999999999"
-
-        val manager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
-            override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
-                projectId = "d33821f6-5509-48c3-9a7c-2f9ce03fb2f2",
-                clientId = "$mismatchedProjectNum-test.apps.googleusercontent.com",
-                hasClientSecret = false,
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(
+            AuthSession(
+                accessToken = "access-old",
+                refreshToken = "refresh-1",
+                expiresAtEpochMs = System.currentTimeMillis() + 3_600_000L,
             )
+        )
+        var refreshes = 0
+        val oauthApi = object : com.example.data.remote.GoogleOAuthApiService {
+            override suspend fun exchangeAuthorizationCode(
+                clientId: String,
+                clientSecret: String?,
+                code: String,
+                codeVerifier: String,
+                grantType: String,
+                redirectUri: String,
+            ) = throw AssertionError("No exchange expected")
+
+            override suspend fun refreshAccessToken(
+                clientId: String,
+                clientSecret: String?,
+                refreshToken: String,
+                grantType: String,
+            ): com.example.data.remote.OAuthTokenResponse {
+                refreshes++
+                assertEquals("refresh-1", refreshToken)
+                return com.example.data.remote.OAuthTokenResponse(
+                    accessToken = "access-new",
+                    expiresInSeconds = 3600,
+                    idToken = "id-token-refreshed",
+                )
+            }
+        }
+        var signedIn = false
+        var firebaseIdToken: String? = null
+        val manager = object : NestOAuthManager(prefsStore, oauthApi) {
+            override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+            override fun isFirebaseSignedIn() = signedIn
+            override suspend fun signInFirebaseWithIdToken(idToken: String): String {
+                firebaseIdToken = idToken
+                signedIn = true
+                return "resident@example.com"
+            }
         }
 
-        val result = manager.identifyAndSignInGoogleAccount(
-            activityContext = context,
-            silentOnly = false,
-        )
-        assertTrue(result is com.example.data.auth.CredentialCheckResult.Unavailable)
-        val reason = (result as com.example.data.auth.CredentialCheckResult.Unavailable).reason
-        assertTrue("Expected #$webProjectNum in '$reason'", reason.contains("#$webProjectNum"))
-        assertTrue("Expected #$mismatchedProjectNum in '$reason'", reason.contains("#$mismatchedProjectNum"))
+        assertTrue(manager.ensureFirebaseSignedIn())
+        assertEquals("id-token-refreshed", firebaseIdToken)
+        assertEquals("access-new", prefsStore.getAuthSession()?.accessToken)
+
+        assertTrue(manager.ensureFirebaseSignedIn())
+        assertEquals("Already signed in; no second refresh", 1, refreshes)
     }
 
     @Test
@@ -2548,6 +2616,76 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("confirm_sign_out_button").assertDoesNotExist()
     }
 
+    @Test
+    fun `doorbell launch from a notification waits for the camera list instead of being dropped`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsStore = object : TokenAndPrefsStore(context) {
+            override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> =
+                kotlinx.coroutines.flow.MutableStateFlow(null)
+        }
+        val rtspManager = RtspPlayerManager(context)
+        val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok")
+            }
+            val repo = NestCameraRepository(
+                sdmApi = FakeSdmApiService(),
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                )
+            }
+
+            // A cold start from the notification runs before Room has emitted any cameras.
+            vm.triggerInstantDoorbellLaunch("door-late")
+            assertNull(vm.uiState.value.instantDoorbellPendingCameraId)
+
+            db.cachedCameraDao().replaceAll(
+                listOf(
+                    CachedCameraEntity.fromDomain(
+                        NestCamera(
+                            id = "door-late",
+                            resourceName = "enterprises/p/devices/door-late",
+                            displayName = "Front Door",
+                            roomName = "Porch",
+                            type = CameraDeviceType.DOORBELL,
+                            supportedProtocols = listOf(StreamProtocol.RTSP),
+                            supportsTwoWayAudio = false,
+                        )
+                    )
+                )
+            )
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline && vm.uiState.value.instantDoorbellPendingCameraId == null) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(20))
+                Thread.sleep(10)
+            }
+            assertEquals("door-late", vm.uiState.value.instantDoorbellPendingCameraId)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
     private fun createVmForTest(
         store: androidx.lifecycle.ViewModelStore,
         factory: () -> com.example.ui.viewmodel.NestInstantViewModel,
@@ -2559,6 +2697,16 @@ class ExampleRobolectricTest {
                 override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = factory() as T
             },
         )[com.example.ui.viewmodel.NestInstantViewModel::class.java]
+    }
+
+    // The real store encrypts with the Android Keystore, which Robolectric does not provide.
+    private open class InMemorySessionStore(context: Context) : TokenAndPrefsStore(context) {
+        private val session = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(null)
+        override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = session
+        override suspend fun getAuthSession(): AuthSession? = session.value
+        override suspend fun saveAuthSession(session: AuthSession) {
+            this.session.value = session
+        }
     }
 
     private class FakeSdmApiService : SdmApiService {

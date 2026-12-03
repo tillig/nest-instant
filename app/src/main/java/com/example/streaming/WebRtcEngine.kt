@@ -31,6 +31,8 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.Collections
@@ -45,6 +47,15 @@ data class WebRtcOfferSession(
     val sessionToken: Long,
     val offerSdp: String,
 )
+
+/** Fires once on the first decoded frame. Stays attached until the session is disposed. */
+private class FirstFrameSink(private val onFirstFrame: () -> Unit) : VideoSink {
+    private val fired = AtomicBoolean(false)
+
+    override fun onFrame(frame: VideoFrame) {
+        if (fired.compareAndSet(false, true)) onFirstFrame()
+    }
+}
 
 class WebRtcEngine(private val appContext: Context) {
 
@@ -61,6 +72,7 @@ class WebRtcEngine(private val appContext: Context) {
         var peerConnection: PeerConnection? = null
         var dataChannel: DataChannel? = null
         var remoteVideoTrack: VideoTrack? = null
+        var firstFrameSink: VideoSink? = null
         var remoteAudioTrack: AudioTrack? = null
         var localAudioSource: AudioSource? = null
         var localAudioTrack: AudioTrack? = null
@@ -130,6 +142,7 @@ class WebRtcEngine(private val appContext: Context) {
         includeLocalMic: Boolean = false,
         onIceConnected: (sessionToken: Long) -> Unit,
         onConnectionFailed: (sessionToken: Long, reason: String) -> Unit,
+        onFirstFrameDecoded: (sessionToken: Long) -> Unit = {},
     ): WebRtcOfferSession {
         prewarm()
         val factory = factoryReady.await()
@@ -200,6 +213,11 @@ class WebRtcEngine(private val appContext: Context) {
                                     session.attachedRenderers.forEach { renderer ->
                                         runCatching { track.addSink(renderer) }
                                     }
+                                    // Report the first decoded frame even when no renderer is on
+                                    // screen, such as a grid tile scrolled out of view.
+                                    val sink = FirstFrameSink { onFirstFrameDecoded(token) }
+                                    session.firstFrameSink = sink
+                                    runCatching { track.addSink(sink) }
                                 }
                                 is AudioTrack -> {
                                     track.setEnabled(!session.isAudioMuted)
@@ -483,7 +501,9 @@ class WebRtcEngine(private val appContext: Context) {
                 session.attachedRenderers.forEach { renderer ->
                     runCatching { videoTrack.removeSink(renderer) }
                 }
+                session.firstFrameSink?.let { sink -> runCatching { videoTrack.removeSink(sink) } }
             }
+            session.firstFrameSink = null
             session.attachedRenderers.clear()
             session.remoteVideoTrack = null
             session.remoteAudioTrack = null

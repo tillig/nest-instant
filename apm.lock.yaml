@@ -1,0 +1,75 @@
+lockfile_version: '4'
+apm_version: 0.39.3
+manifest_targets:
+- claude
+- gemini
+dependencies: []
+deployments:
+- kind: project-relative
+  target: claude
+  value: .claude/rules/firestore.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:550b6e76f517507d8e54d0792593a63af4a42ded9ca0011c3538eea232702858
+- kind: project-relative
+  target: claude
+  value: .claude/rules/github-actions.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:57e1d32a7f1ccec770f7de05b9d047069aacf296903842001ac8a291ce5d0701
+- kind: project-relative
+  target: claude
+  value: .claude/rules/kotlin-android.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:24faa27cee98af43c3d0529f17a833c9ae9a60accf4a47e0dfd02dde5fc9d45a
+- kind: project-relative
+  target: claude
+  value: .claude/rules/markdown.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:9d8369808199f5bff320ae478fe3d07e006242856d95972a93b40a2252e28eed
+- kind: project-relative
+  target: claude
+  value: .claude/rules/powershell.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:fd35f58ac9c5537c75c540369e5ce41173db0c3f86ef834ab8493ea64ac52262
+- kind: project-relative
+  target: claude
+  value: .claude/rules/relay.md
+  runtime: null
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:c2b0f5b6caab2be84cd526a41bcf8383b9de1a27163f81b500aaa263ec3070a6
+local_deployed_files:
+- .claude/rules/firestore.md
+- .claude/rules/github-actions.md
+- .claude/rules/kotlin-android.md
+- .claude/rules/markdown.md
+- .claude/rules/powershell.md
+- .claude/rules/relay.md
+local_deployed_file_hashes:
+  .claude/rules/firestore.md: sha256:550b6e76f517507d8e54d0792593a63af4a42ded9ca0011c3538eea232702858
+  .claude/rules/github-actions.md: sha256:57e1d32a7f1ccec770f7de05b9d047069aacf296903842001ac8a291ce5d0701
+  .claude/rules/kotlin-android.md: sha256:24faa27cee98af43c3d0529f17a833c9ae9a60accf4a47e0dfd02dde5fc9d45a
+  .claude/rules/markdown.md: sha256:9d8369808199f5bff320ae478fe3d07e006242856d95972a93b40a2252e28eed
+  .claude/rules/powershell.md: sha256:fd35f58ac9c5537c75c540369e5ce41173db0c3f86ef834ab8493ea64ac52262
+  .claude/rules/relay.md: sha256:c2b0f5b6caab2be84cd526a41bcf8383b9de1a27163f81b500aaa263ec3070a6

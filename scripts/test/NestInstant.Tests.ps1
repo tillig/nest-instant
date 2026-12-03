@@ -1,0 +1,92 @@
+BeforeAll {
+    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..' -AdditionalChildPath 'NestInstant.psm1') -Force
+}
+
+Describe 'ConvertTo-CertificateHash' {
+    It 'Normalizes keytool output to the form Firebase stores' {
+        ConvertTo-CertificateHash -Fingerprint 'CB:7D:2A:8C' | Should -Be 'cb7d2a8c'
+    }
+}
+
+Describe 'Get-PropertyValue' {
+    It 'Returns the default for a missing property under strict mode' {
+        Get-PropertyValue -InputObject ([pscustomobject]@{ a = 1 }) -Name 'b' -Default 'x' | Should -Be 'x'
+    }
+
+    It 'Reads dictionaries as well as objects' {
+        Get-PropertyValue -InputObject @{ a = 1 } -Name 'a' | Should -Be 1
+    }
+}
+
+Describe 'Set-DotEnvValue' {
+    It 'Replaces existing keys, keeps other lines, and reports no change on a second run' {
+        $path = Join-Path -Path $TestDrive -ChildPath '.env'
+        Set-Content -LiteralPath $path -Value @('# comment', 'NEST_SDM_PROJECT_ID=old', 'OTHER=1')
+
+        Set-DotEnvValue -Path $path -Value @{ NEST_SDM_PROJECT_ID = 'new'; NEST_OAUTH_CLIENT_ID = 'client' } | Should -BeTrue
+        Get-Content -LiteralPath $path | Should -Be @('# comment', 'NEST_SDM_PROJECT_ID=new', 'OTHER=1', 'NEST_OAUTH_CLIENT_ID=client')
+        Set-DotEnvValue -Path $path -Value @{ NEST_SDM_PROJECT_ID = 'new' } | Should -BeFalse
+    }
+}
+
+Describe 'Set-FileContentIfChanged' {
+    It 'Ignores line-ending differences' {
+        $path = Join-Path -Path $TestDrive -ChildPath 'file.txt'
+        Set-FileContentIfChanged -Path $path -Content "a`r`nb" | Should -BeTrue
+        Set-FileContentIfChanged -Path $path -Content "a`nb" | Should -BeFalse
+    }
+}
+
+Describe 'Get-RelaySourceHash' {
+    BeforeEach {
+        $relay = Join-Path -Path $TestDrive -ChildPath 'relay'
+        New-Item -ItemType Directory -Path (Join-Path -Path $relay -ChildPath 'src') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path -Path $relay -ChildPath 'test') -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path -Path $relay -ChildPath 'src' -AdditionalChildPath 'index.js') -Value 'one'
+    }
+
+    It 'Fits a Cloud Run label and ignores tests' {
+        $before = Get-RelaySourceHash -Path $relay
+        $before | Should -Match '^[0-9a-f]{40}$'
+        Set-Content -LiteralPath (Join-Path -Path $relay -ChildPath 'test' -AdditionalChildPath 'a.test.js') -Value 'x'
+        Get-RelaySourceHash -Path $relay | Should -Be $before
+    }
+
+    It 'Changes when source changes' {
+        $before = Get-RelaySourceHash -Path $relay
+        Set-Content -LiteralPath (Join-Path -Path $relay -ChildPath 'src' -AdditionalChildPath 'index.js') -Value 'two'
+        Get-RelaySourceHash -Path $relay | Should -Not -Be $before
+    }
+}
+
+Describe 'Get-AndroidOAuthClient' {
+    It 'Returns only Android clients for the package' {
+        $json = @'
+{
+  "client": [
+    {
+      "client_info": { "android_client_info": { "package_name": "com.example.app" } },
+      "oauth_client": [
+        { "client_id": "1-android", "client_type": 1, "android_info": { "certificate_hash": "AABB" } },
+        { "client_id": "1-web", "client_type": 3 }
+      ]
+    },
+    {
+      "client_info": { "android_client_info": { "package_name": "com.other" } },
+      "oauth_client": [ { "client_id": "2-android", "client_type": 1 } ]
+    }
+  ]
+}
+'@ | ConvertFrom-Json
+        $clients = @(Get-AndroidOAuthClient -GoogleServices $json -PackageName 'com.example.app')
+        $clients.Count | Should -Be 1
+        $clients[0].ClientId | Should -Be '1-android'
+        $clients[0].CertificateHash | Should -Be 'aabb'
+    }
+}
+
+Describe 'Resolve-NestInstantConfiguration' {
+    It 'Reads the package name from the Gradle build' {
+        (Resolve-NestInstantConfiguration -ProjectId 'p' -SdmProjectId 's').PackageName | Should -Be 'com.aistudio.nestinstant.xrtkqz'
+    }
+}

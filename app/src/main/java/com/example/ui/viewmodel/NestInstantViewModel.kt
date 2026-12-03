@@ -8,7 +8,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.NestInstantApp
-import com.example.data.auth.CredentialCheckResult
 import com.example.data.auth.NestOAuthManager
 import com.example.data.local.TokenAndPrefsStore
 import com.example.data.model.AppPreferences
@@ -118,10 +117,18 @@ class NestInstantViewModel(
     private val retryCounts = ConcurrentHashMap<String, Int>()
     private val rateLimitRetryCounts = ConcurrentHashMap<String, Int>()
     private val startTimestamps = ConcurrentHashMap<String, Long>()
+    private val earlyFirstFrames = ConcurrentHashMap<String, Long>()
 
     private var pushSyncJob: Job? = null
+    private var pushLinkJob: Job? = null
+    private var lastSyncedPush: Pair<List<String>, Boolean>? = null
     private var autoConnectAttempted = false
-    private var silentPushRestoreAttempted = false
+
+    // A doorbell launch can arrive before the camera list loads, for example when a notification
+    // cold-starts the app. Hold it until there is a camera to open.
+    private var pendingDoorbellLaunch: DoorbellLaunchRequest? = null
+
+    private data class DoorbellLaunchRequest(val cameraId: String?)
 
     @Volatile
     private var isAppInForeground = true
@@ -162,7 +169,9 @@ class NestInstantViewModel(
                     }
                     if (!wasSignedIn) {
                         refreshCameras(silent = false)
+                        autoConnectIfReady()
                     }
+                    ensurePushAccountLinked()
                     syncPushRegistrationIfReady()
                 }
             }
@@ -188,10 +197,13 @@ class NestInstantViewModel(
                         isPushAccountLinked = linked,
                         isPushSynced = if (linked) state.isPushSynced else false,
                         syncedPushCameraCount = if (linked) state.syncedPushCameraCount else 0,
+                        pushSyncError = if (linked) null else state.pushSyncError,
                     )
                 }
                 if (linked) {
                     syncPushRegistrationIfReady()
+                } else {
+                    lastSyncedPush = null
                 }
             }
         }
@@ -202,21 +214,25 @@ class NestInstantViewModel(
             cameraRepository.observeCameras().collect { cameras ->
                 _uiState.update { it.copy(cameras = cameras) }
                 syncPushRegistrationIfReady()
-                val state = _uiState.value
-                if (isAppInForeground &&
-                    state.authStatus == AuthStatus.SIGNED_IN &&
-                    cameras.isNotEmpty() &&
-                    !autoConnectAttempted &&
-                    state.streamStates.isEmpty()
-                ) {
-                    val onlineCameras = cameras.filter { !it.isOffline }
-                    if (onlineCameras.isNotEmpty()) {
-                        autoConnectAttempted = true
-                        startAllOnlineStreams(onlineCameras)
-                    }
-                }
+                resolvePendingDoorbellLaunch()
+                autoConnectIfReady()
             }
         }
+    }
+
+    /**
+     * Starts every online camera once per sign-in, as soon as both the session and a camera list
+     * (cached or fresh) are available, whichever arrives last.
+     */
+    private fun autoConnectIfReady() {
+        val state = _uiState.value
+        if (!isAppInForeground || autoConnectAttempted || state.authStatus != AuthStatus.SIGNED_IN) {
+            return
+        }
+        val onlineCameras = state.cameras.filter { !it.isOffline }
+        if (onlineCameras.isEmpty()) return
+        autoConnectAttempted = true
+        startAllOnlineStreams(onlineCameras)
     }
 
     fun warmupBrowser(context: Context) {
@@ -235,6 +251,7 @@ class NestInstantViewModel(
         val state = _uiState.value
         if (state.authStatus != AuthStatus.SIGNED_IN) return
 
+        ensurePushAccountLinked()
         syncPushRegistrationIfReady()
 
         val toRestore = pausedCameraIdsForSleep
@@ -284,70 +301,23 @@ class NestInstantViewModel(
         teardownAllStreamsForSleep()
     }
 
-    fun restoreSilentGoogleSession(activityContext: Context) {
-        val state = _uiState.value
-        if (state.authStatus != AuthStatus.SIGNED_IN ||
-            pushRegistrar.isPushSignedIn() ||
-            silentPushRestoreAttempted
-        ) {
-            return
-        }
-        silentPushRestoreAttempted = true
-        viewModelScope.launch {
-            when (val res = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = true)) {
-                is CredentialCheckResult.Verified -> {
-                    _uiState.update {
-                        it.copy(
-                            verifiedAccountEmail = res.account.email,
-                            pushSyncError = res.firebaseAuthError,
-                        )
-                    }
-                    if (res.firebaseAuthError == null) {
-                        syncPushRegistrationIfReady()
-                    }
-                }
-                CredentialCheckResult.Cancelled -> Unit
-                is CredentialCheckResult.Unavailable -> {
-                    _uiState.update {
-                        it.copy(
-                            pushSyncError = "Push alerts require signing in again.",
-                        )
-                    }
+    /**
+     * Links this device for doorbell pushes using the Nest session's own Google identity, so the
+     * user never signs in a second time. Retried on every foreground until it succeeds.
+     */
+    private fun ensurePushAccountLinked() {
+        if (_uiState.value.authStatus != AuthStatus.SIGNED_IN || pushRegistrar.isPushSignedIn()) return
+        if (pushLinkJob?.isActive == true) return
+        pushLinkJob = viewModelScope.launch(ioDispatcher) {
+            if (!oAuthManager.ensureFirebaseSignedIn()) {
+                _uiState.update {
+                    it.copy(pushSyncError = "Doorbell alerts need you to sign out and connect Google Nest again.")
                 }
             }
         }
     }
 
-    fun resumePendingSignInIfAny() {
-        if (_uiState.value.authStatus != AuthStatus.SIGNED_OUT ||
-            _uiState.value.pendingPartnerAuthUri != null ||
-            _uiState.value.isCheckingCredential
-        ) {
-            return
-        }
-        viewModelScope.launch {
-            val resumed = oAuthManager.resumePendingFirebaseGoogleSignIn() ?: return@launch
-            if (resumed is CredentialCheckResult.Verified && resumed.firebaseAuthError == null) {
-                oAuthManager.createPartnerAuthUri()
-                    .onSuccess { uri ->
-                        _uiState.update {
-                            it.copy(
-                                verifiedAccountEmail = resumed.account.email,
-                                pushSyncError = null,
-                                pendingPartnerAuthUri = uri,
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        _uiState.update {
-                            it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
-                        }
-                    }
-            }
-        }
-    }
-
-    fun launchNestConnect(activityContext: Context) {
+    fun launchNestConnect() {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -357,44 +327,6 @@ class NestInstantViewModel(
                     isCheckingCredential = true,
                 )
             }
-            val existingEmail = _uiState.value.verifiedAccountEmail
-            val needsFirebaseAuth = !pushRegistrar.isPushSignedIn()
-            if (existingEmail.isNullOrBlank() || needsFirebaseAuth) {
-                when (val cred = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = false)) {
-                    is CredentialCheckResult.Verified -> {
-                        if (cred.firebaseAuthError != null) {
-                            _uiState.update {
-                                it.copy(
-                                    isCheckingCredential = false,
-                                    verifiedAccountEmail = cred.account.email,
-                                    authError = cred.firebaseAuthError,
-                                )
-                            }
-                            return@launch
-                        }
-                        _uiState.update {
-                            it.copy(
-                                verifiedAccountEmail = cred.account.email,
-                                pushSyncError = null,
-                            )
-                        }
-                    }
-                    CredentialCheckResult.Cancelled -> {
-                        _uiState.update { it.copy(isCheckingCredential = false) }
-                        return@launch
-                    }
-                    is CredentialCheckResult.Unavailable -> {
-                        _uiState.update {
-                            it.copy(
-                                isCheckingCredential = false,
-                                authError = cred.reason,
-                            )
-                        }
-                        return@launch
-                    }
-                }
-            }
-
             oAuthManager.createPartnerAuthUri()
                 .onSuccess { uri ->
                     _uiState.update {
@@ -455,21 +387,37 @@ class NestInstantViewModel(
     }
 
     fun triggerInstantDoorbellLaunch(cameraId: String? = null) {
-        val state = _uiState.value
-        val doorbell = cameraId?.let { target -> state.cameras.firstOrNull { it.id == target } }
-            ?: state.cameras.firstOrNull { it.isPinnedDoorbell }
-            ?: state.cameras.firstOrNull()
-        if (doorbell != null) {
-            _uiState.update { it.copy(instantDoorbellPendingCameraId = doorbell.id) }
-            startStream(doorbell)
-        }
+        pendingDoorbellLaunch = DoorbellLaunchRequest(cameraId)
+        resolvePendingDoorbellLaunch()
+    }
+
+    private fun resolvePendingDoorbellLaunch() {
+        val request = pendingDoorbellLaunch ?: return
+        val cameras = _uiState.value.cameras
+        if (cameras.isEmpty()) return
+        pendingDoorbellLaunch = null
+        val doorbell = request.cameraId?.let { target -> cameras.firstOrNull { it.id == target } }
+            ?: cameras.firstOrNull { it.isPinnedDoorbell }
+            ?: cameras.firstOrNull { it.type == CameraDeviceType.DOORBELL }
+            ?: cameras.first()
+        _uiState.update { it.copy(instantDoorbellPendingCameraId = doorbell.id) }
+        startStream(doorbell)
     }
 
     fun consumeInstantDoorbellNavigation() {
         _uiState.update { it.copy(instantDoorbellPendingCameraId = null) }
     }
 
-    fun refreshCameras(silent: Boolean = false, accessToken: String? = null) {
+    /**
+     * Fetches the device list. [recoverStalledStreams] is for an explicit pull to refresh: it
+     * restarts every stream without video. Background refreshes must not, because at launch the
+     * cached cameras are already negotiating and a restart throws that progress away.
+     */
+    fun refreshCameras(
+        silent: Boolean = false,
+        accessToken: String? = null,
+        recoverStalledStreams: Boolean = false,
+    ) {
         if (_uiState.value.isRefreshingDevices) return
         viewModelScope.launch {
             if (!silent) {
@@ -486,14 +434,15 @@ class NestInstantViewModel(
                     }
                     val state = _uiState.value
                     if (isAppInForeground && list.isNotEmpty()) {
-                        if (!autoConnectAttempted && state.streamStates.isEmpty()) {
-                            val onlineCameras = list.filter { !it.isOffline }
-                            if (onlineCameras.isNotEmpty()) {
-                                autoConnectAttempted = true
-                                startAllOnlineStreams(onlineCameras)
+                        if (!autoConnectAttempted) {
+                            autoConnectIfReady()
+                        } else if (!recoverStalledStreams) {
+                            // Start cameras the cache did not know about; startStream skips running ones.
+                            val newCameras = list.filter { cam ->
+                                !cam.isOffline && state.streamStateFor(cam.id) is StreamState.Idle
                             }
-                        } else if (!silent) {
-                            // User manually pulled to refresh: recover any stalled, errored, or unstarted online feeds
+                            startAllOnlineStreams(newCameras)
+                        } else {
                             val stuckCameras = list.filter { cam ->
                                 if (cam.isOffline) return@filter false
                                 when (val st = state.streamStateFor(cam.id)) {
@@ -714,7 +663,7 @@ class NestInstantViewModel(
                         camera.id,
                         StreamState.Error(
                             cameraId = camera.id,
-                            message = "Video took longer than 5s to load. Tap Reconnect or pull to refresh.",
+                            message = "Video did not start. Tap Reconnect or pull to refresh.",
                         ),
                     )
                 }
@@ -742,6 +691,11 @@ class NestInstantViewModel(
                 },
                 onConnectionFailed = { token, reason ->
                     handleWebRtcDrop(camera, token, reason)
+                },
+                onFirstFrameDecoded = { token ->
+                    if (activeSessionTokens[camera.id] == token) {
+                        onFirstVideoFrameRendered(camera.id, startElapsed)
+                    }
                 },
             )
             activeSessionTokens[camera.id] = offerSession.sessionToken
@@ -777,7 +731,7 @@ class NestInstantViewModel(
                     streamExtensionToken = null,
                     expiresAtEpochMs = negotiated.expiresAtEpochMs,
                     signalingMs = negotiated.signalingMs,
-                    firstFrameMs = null,
+                    firstFrameMs = earlyFirstFrames.remove(camera.id),
                     isAudioMuted = muteOnStart,
                     isTwoWayMicActive = micActiveNow,
                 ),
@@ -904,7 +858,7 @@ class NestInstantViewModel(
                     streamExtensionToken = negotiated.streamExtensionToken,
                     expiresAtEpochMs = negotiated.expiresAtEpochMs,
                     signalingMs = negotiated.signalingMs,
-                    firstFrameMs = null,
+                    firstFrameMs = earlyFirstFrames.remove(camera.id),
                     isAudioMuted = muteOnStart,
                     isTwoWayMicActive = false,
                 ),
@@ -1020,6 +974,12 @@ class NestInstantViewModel(
         rateLimitRetryCounts[cameraId] = 0
         val now = SystemClock.elapsedRealtime()
         val current = _uiState.value.streamStateFor(cameraId)
+        if (current is StreamState.Negotiating) {
+            // Video can decode before the state moves to Live; the Live transition picks this up.
+            val start = explicitStartElapsed ?: startTimestamps[cameraId] ?: now
+            earlyFirstFrames[cameraId] = now - start
+            return
+        }
         if (current is StreamState.Live && current.firstFrameMs == null) {
             val recordedStart = explicitStartElapsed ?: startTimestamps[cameraId]
             val start = recordedStart ?: (now - current.signalingMs)
@@ -1201,6 +1161,7 @@ class NestInstantViewModel(
         startupTimeoutJobs.remove(cameraId)?.cancel()
         extendJobs.remove(cameraId)?.cancel()
         activeSessionTokens.remove(cameraId)
+        earlyFirstFrames.remove(cameraId)
         val previous = _uiState.value.streamStates[cameraId]
         webRtcEngine.closeSession(cameraId)
         rtspPlayerManager.releaseCamera(cameraId)
@@ -1274,8 +1235,11 @@ class NestInstantViewModel(
         if (state.authStatus != AuthStatus.SIGNED_IN || !pushRegistrar.isPushSignedIn()) {
             return
         }
-        val cameraIds = state.cameras.map { it.id }
+        val cameraIds = state.cameras.map { it.id }.sorted()
         val alertsEnabled = state.preferences.doorbellAlertsEnabled
+        // The camera list re-emits on every latency update; skip writes that change nothing.
+        val desired = cameraIds to alertsEnabled
+        if (desired == lastSyncedPush) return
 
         pushSyncJob?.cancel()
         pushSyncJob = viewModelScope.launch(ioDispatcher) {
@@ -1283,6 +1247,7 @@ class NestInstantViewModel(
                 cameraIds = cameraIds,
                 alertsEnabled = alertsEnabled,
             ).onSuccess {
+                lastSyncedPush = desired
                 _uiState.update {
                     it.copy(
                         isPushSynced = true,
@@ -1301,11 +1266,15 @@ class NestInstantViewModel(
         }
     }
 
-    fun signOut(context: Context) {
+    fun signOut() {
         if (_uiState.value.isSigningOut) return
         _uiState.update { it.copy(isSigningOut = true) }
         pushSyncJob?.cancel()
         pushSyncJob = null
+        pushLinkJob?.cancel()
+        pushLinkJob = null
+        lastSyncedPush = null
+        pendingDoorbellLaunch = null
         rateLimitRetryJobs.values.forEach { it.cancel() }
         rateLimitRetryJobs.clear()
         rateLimitRetryCounts.clear()
@@ -1321,11 +1290,10 @@ class NestInstantViewModel(
                 withTimeoutOrNull(2_500L) {
                     pushRegistrar.unregisterCurrentDevice()
                 }
-                oAuthManager.clearCredentialState(context)
+                oAuthManager.signOutFirebase()
                 cameraRepository.clearAllLocalData()
             }
             autoConnectAttempted = false
-            silentPushRestoreAttempted = false
             _uiState.update {
                 it.copy(
                     authStatus = AuthStatus.SIGNED_OUT,
@@ -1371,7 +1339,10 @@ class NestInstantViewModel(
     }
 
     companion object {
-        private const val DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS = 5_000L
+        // A retry tears down a stream that may be seconds from its first frame and spends another
+        // SDM command against the per-device rate limit, so this must exceed the slowest camera's
+        // normal startup. The diagnostics overlay shows each camera's measured time to first frame.
+        private const val DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS = 15_000L
         private const val DEFAULT_STREAM_STAGGER_MS = 250L
         private const val DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 1_500L
         private const val MAX_STREAM_AUTO_RETRIES = 2
