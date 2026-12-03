@@ -44,7 +44,10 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 sealed interface CredentialCheckResult {
-    data class Verified(val account: VerifiedGoogleAccount) : CredentialCheckResult
+    data class Verified(
+        val account: VerifiedGoogleAccount,
+        val firebaseAuthError: String? = null,
+    ) : CredentialCheckResult
     data object Cancelled : CredentialCheckResult
     data class Unavailable(val reason: String) : CredentialCheckResult
 }
@@ -157,10 +160,14 @@ open class NestOAuthManager(
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleIdCred = GoogleIdTokenCredential.createFrom(credential.data)
                 val firebaseCred = GoogleAuthProvider.getCredential(googleIdCred.idToken, null)
+                var firebaseAuthError: String? = null
                 runCatching {
                     Firebase.auth.signInWithCredential(firebaseCred).await()
                 }.onFailure { err ->
                     Log.w(TAG, "Firebase signInWithCredential failed", err)
+                    firebaseAuthError = err.localizedMessage
+                        ?: err.message
+                        ?: "Firebase Authentication sign-in failed."
                 }
 
                 val verified = VerifiedGoogleAccount(
@@ -169,7 +176,10 @@ open class NestOAuthManager(
                     idToken = googleIdCred.idToken,
                 )
                 store.saveVerifiedAccount(email = verified.email, displayName = verified.displayName)
-                CredentialCheckResult.Verified(verified)
+                CredentialCheckResult.Verified(
+                    account = verified,
+                    firebaseAuthError = firebaseAuthError,
+                )
             } else {
                 CredentialCheckResult.Unavailable("Unexpected credential type returned.")
             }

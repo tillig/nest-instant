@@ -66,6 +66,8 @@ data class NestInstantUiState(
     val instantDoorbellPendingCameraId: String? = null,
     val isPushAccountLinked: Boolean = false,
     val isLinkingPushAccount: Boolean = false,
+    val isPushSynced: Boolean = false,
+    val syncedPushCameraCount: Int = 0,
     val pushSyncError: String? = null,
 ) {
     fun streamStateFor(cameraId: String): StreamState = streamStates[cameraId] ?: StreamState.Idle
@@ -179,7 +181,13 @@ class NestInstantViewModel(
 
         viewModelScope.launch {
             pushRegistrar.observeIsPushSignedIn().collect { linked ->
-                _uiState.update { it.copy(isPushAccountLinked = linked) }
+                _uiState.update { state ->
+                    state.copy(
+                        isPushAccountLinked = linked,
+                        isPushSynced = if (linked) state.isPushSynced else false,
+                        syncedPushCameraCount = if (linked) state.syncedPushCameraCount else 0,
+                    )
+                }
                 if (linked) {
                     syncPushRegistrationIfReady()
                 }
@@ -285,7 +293,12 @@ class NestInstantViewModel(
         viewModelScope.launch {
             val result = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = true)
             if (result is CredentialCheckResult.Verified) {
-                _uiState.update { it.copy(verifiedAccountEmail = result.account.email) }
+                _uiState.update {
+                    it.copy(
+                        verifiedAccountEmail = result.account.email,
+                        pushSyncError = result.firebaseAuthError ?: it.pushSyncError,
+                    )
+                }
                 oAuthManager.launchNestPartnerAuth(activityContext, loginHint = result.account.email)
                     .onFailure { err ->
                         _uiState.update {
@@ -306,7 +319,12 @@ class NestInstantViewModel(
             } else {
                 when (val cred = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = false)) {
                     is CredentialCheckResult.Verified -> {
-                        _uiState.update { it.copy(verifiedAccountEmail = cred.account.email) }
+                        _uiState.update {
+                            it.copy(
+                                verifiedAccountEmail = cred.account.email,
+                                pushSyncError = cred.firebaseAuthError,
+                            )
+                        }
                         cred.account.email
                     }
                     CredentialCheckResult.Cancelled -> {
@@ -314,7 +332,17 @@ class NestInstantViewModel(
                         return@launch
                     }
                     is CredentialCheckResult.Unavailable -> {
-                        // Gracefully fall back to direct Chrome Custom Tabs OAuth2 PKCE
+                        // Gracefully fall back to direct Chrome Custom Tabs OAuth2 PKCE,
+                        // while surfacing why Google/Firebase push sign-in stayed unlinked.
+                        _uiState.update { state ->
+                            state.copy(
+                                pushSyncError = if (pushRegistrar.isPushSignedIn()) {
+                                    state.pushSyncError
+                                } else {
+                                    cred.reason
+                                }
+                            )
+                        }
                         existingEmail
                     }
                 }
@@ -338,10 +366,12 @@ class NestInstantViewModel(
                         it.copy(
                             isLinkingPushAccount = false,
                             verifiedAccountEmail = res.account.email,
-                            pushSyncError = null,
+                            pushSyncError = res.firebaseAuthError,
                         )
                     }
-                    syncPushRegistrationIfReady()
+                    if (res.firebaseAuthError == null) {
+                        syncPushRegistrationIfReady()
+                    }
                 }
                 CredentialCheckResult.Cancelled -> {
                     _uiState.update { it.copy(isLinkingPushAccount = false) }
@@ -1229,9 +1259,20 @@ class NestInstantViewModel(
                 cameraIds = cameraIds,
                 alertsEnabled = alertsEnabled,
             ).onSuccess {
-                _uiState.update { it.copy(pushSyncError = null) }
+                _uiState.update {
+                    it.copy(
+                        isPushSynced = true,
+                        syncedPushCameraCount = cameraIds.size,
+                        pushSyncError = null,
+                    )
+                }
             }.onFailure { err ->
-                _uiState.update { it.copy(pushSyncError = err.localizedMessage) }
+                _uiState.update {
+                    it.copy(
+                        isPushSynced = false,
+                        pushSyncError = err.localizedMessage ?: err.message ?: "Push registration failed.",
+                    )
+                }
             }
         }
     }
@@ -1264,6 +1305,8 @@ class NestInstantViewModel(
                     verifiedAccountEmail = null,
                     tokenExpiresAtEpochMs = null,
                     authError = null,
+                    isPushSynced = false,
+                    syncedPushCameraCount = 0,
                     pushSyncError = null,
                 )
             }

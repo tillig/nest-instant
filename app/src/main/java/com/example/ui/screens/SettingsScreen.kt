@@ -255,6 +255,22 @@ fun SettingsScreen(
                             value = if (notificationsEnabled) "Enabled" else "Off or blocked",
                         )
 
+                        val pushRegistrationStatus = when {
+                            !uiState.isPushAccountLinked -> "Google Sign-In required"
+                            !uiState.pushSyncError.isNullOrBlank() -> "Sync failed"
+                            uiState.isPushSynced -> {
+                                val count = uiState.syncedPushCameraCount
+                                val noun = if (count == 1) "camera" else "cameras"
+                                "Synced ($count $noun)"
+                            }
+                            else -> "Syncing…"
+                        }
+                        DiagnosticRow(
+                            label = "Push Alert Registration",
+                            value = pushRegistrationStatus,
+                            valueTestTag = "push_registration_status",
+                        )
+
                         if (!notificationsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             FilledTonalButton(
                                 onClick = {
@@ -485,6 +501,7 @@ private fun ToggleSettingRow(
 private fun DiagnosticRow(
     label: String,
     value: String,
+    valueTestTag: String? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -500,6 +517,7 @@ private fun DiagnosticRow(
             text = value,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurface,
+            modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier,
         )
     }
 }

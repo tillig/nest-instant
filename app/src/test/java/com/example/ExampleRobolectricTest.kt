@@ -2146,6 +2146,8 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("pubsub_subscription_input").assertDoesNotExist()
         composeRule.onNodeWithTag("test_pubsub_button").assertDoesNotExist()
         composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("push_registration_status").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Google Sign-In required").assertIsDisplayed()
         composeRule.onNodeWithTag("link_push_account_button").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(1, linkClicks)
 
@@ -2272,12 +2274,16 @@ class ExampleRobolectricTest {
             )
 
             val syncDeadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < syncDeadline && syncedCameraIds?.contains("door-1") != true) {
+            while (System.currentTimeMillis() < syncDeadline &&
+                (syncedCameraIds?.contains("door-1") != true || !vm.uiState.value.isPushSynced)
+            ) {
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
                     .idleFor(java.time.Duration.ofMillis(20))
                 Thread.sleep(10)
             }
             assertEquals(listOf("door-1"), syncedCameraIds)
+            assertTrue(vm.uiState.value.isPushSynced)
+            assertEquals(1, vm.uiState.value.syncedPushCameraCount)
 
             vm.signOut(context)
 
@@ -2296,6 +2302,83 @@ class ExampleRobolectricTest {
             assertTrue("Expected unregisterCurrentDevice before clearCredentialState: $events", unregisterIdx in 0 until clearCredIdx)
             assertEquals(com.example.ui.viewmodel.AuthStatus.SIGNED_OUT, vm.uiState.value.authStatus)
             assertTrue(vm.uiState.value.cameras.isEmpty())
+            assertFalse(vm.uiState.value.isPushSynced)
+        } finally {
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `viewModel surfaces Firebase Auth and Credential Manager failures into pushSyncError during connect`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val sessionFlow = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(null)
+        val prefsStore = object : TokenAndPrefsStore(context) {
+            override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
+        }
+        val rtspManager = RtspPlayerManager(context)
+        val webRtcEngine = WebRtcEngine(context)
+        try {
+            var nextCredResult: com.example.data.auth.CredentialCheckResult =
+                com.example.data.auth.CredentialCheckResult.Unavailable("No Google credential on device.")
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
+                    projectId = "test-project-id",
+                    clientId = "test-client-id",
+                    hasClientSecret = false,
+                )
+
+                override suspend fun identifyAndSignInGoogleAccount(
+                    activityContext: Context,
+                    silentOnly: Boolean,
+                ): com.example.data.auth.CredentialCheckResult = nextCredResult
+            }
+            val repo = NestCameraRepository(
+                sdmApi = FakeSdmApiService(),
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val unlinkedRegistrar = object : com.example.data.repository.PushRegistrar {
+                override fun observeIsPushSignedIn(): kotlinx.coroutines.flow.Flow<Boolean> =
+                    kotlinx.coroutines.flow.flowOf(false)
+                override fun isPushSignedIn(): Boolean = false
+                override suspend fun syncRegistration(
+                    cameraIds: List<String>,
+                    alertsEnabled: Boolean,
+                    explicitToken: String?,
+                ): Result<Unit> = Result.success(Unit)
+                override suspend fun unregisterCurrentDevice(): Result<Unit> = Result.success(Unit)
+            }
+            val vm = com.example.ui.viewmodel.NestInstantViewModel(
+                oAuthManager = oauthManager,
+                cameraRepository = repo,
+                prefsStore = prefsStore,
+                webRtcEngine = webRtcEngine,
+                rtspPlayerManager = rtspManager,
+                pushRegistrar = unlinkedRegistrar,
+            )
+
+            vm.linkGoogleAccountForPush(context)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals("No Google credential on device.", vm.uiState.value.pushSyncError)
+
+            nextCredResult = com.example.data.auth.CredentialCheckResult.Verified(
+                account = com.example.data.model.VerifiedGoogleAccount(
+                    email = "resident@example.com",
+                    displayName = "Resident",
+                    idToken = "id-tok",
+                ),
+                firebaseAuthError = "Firebase Auth SHA-1 mismatch",
+            )
+            vm.linkGoogleAccountForPush(context)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals("resident@example.com", vm.uiState.value.verifiedAccountEmail)
+            assertEquals("Firebase Auth SHA-1 mismatch", vm.uiState.value.pushSyncError)
         } finally {
             rtspManager.release()
             webRtcEngine.closeAllSessions()

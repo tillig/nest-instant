@@ -167,6 +167,7 @@ function Invoke-HttpRaw {
 # ---------------------------------------------------------------------------
 Write-Step "1. Verifying local Android Firebase config files"
 
+$androidClientIds = @()
 $gsPath = Join-PathParts -Base $RepoRoot -Parts @("app", "google-services.json")
 if (-not (Test-Path $gsPath)) {
     Write-FailItem "Missing $gsPath"
@@ -185,7 +186,8 @@ if (-not (Test-Path $gsPath)) {
     $webClients = @($oauthClients | Where-Object { (Get-Prop $_ "client_type" 0) -eq 3 })
 
     if ($androidClients.Count -gt 0) {
-        Write-Pass "Found $($androidClients.Count) Android OAuth client(s) in google-services.json"
+        $androidClientIds = @($androidClients | ForEach-Object { [string](Get-Prop $_ "client_id" "") } | Where-Object { $_ })
+        Write-Pass "Android OAuth client(s) in google-services.json: $($androidClientIds -join ', ')"
     } else {
         Write-FailItem "No Android OAuth client (client_type=1) found in google-services.json"
     }
@@ -195,6 +197,47 @@ if (-not (Test-Path $gsPath)) {
     } else {
         Write-FailItem "Missing Web OAuth client (client_type=3). Ensure Google Sign-In is enabled in Firebase Auth and re-run setup-gcp.ps1."
     }
+}
+
+# Cross-check local .env (if present) and GitHub Secrets presence
+$envSdmId = ""
+$envOAuthClientId = ""
+$envPath = Join-Path $RepoRoot ".env"
+if (Test-Path $envPath) {
+    foreach ($line in (Get-Content -Path $envPath -Encoding UTF8)) {
+        if ($line -match '^\s*NEST_SDM_PROJECT_ID\s*=\s*(.+?)\s*$') { $envSdmId = $Matches[1].Trim() }
+        if ($line -match '^\s*NEST_OAUTH_CLIENT_ID\s*=\s*(.+?)\s*$') { $envOAuthClientId = $Matches[1].Trim() }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($envOAuthClientId) -and $androidClientIds.Count -gt 0) {
+        if ($envOAuthClientId -in $androidClientIds) {
+            Write-Pass ".env NEST_OAUTH_CLIENT_ID matches google-services.json ($envOAuthClientId)"
+        } else {
+            Write-FailItem ".env NEST_OAUTH_CLIENT_ID ('$envOAuthClientId') does NOT match google-services.json ($($androidClientIds -join ', '))"
+        }
+    }
+}
+
+if (Get-Command gh -ErrorAction SilentlyContinue) {
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $ghSecretJson = (& gh secret list --json name 2>$null | Out-String).Trim()
+    $ghCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if ($ghCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($ghSecretJson)) {
+        $ghNames = @(($ghSecretJson | ConvertFrom-Json) | ForEach-Object { Get-Prop $_ "name" "" } | Where-Object { $_ })
+        $requiredSecrets = @("NEST_SDM_PROJECT_ID", "NEST_OAUTH_CLIENT_ID", "RELEASE_KEYSTORE_BASE64", "KEYSTORE_PASSWORD", "KEY_PASSWORD")
+        $missingSecrets = @($requiredSecrets | Where-Object { $_ -notin $ghNames })
+        if ($missingSecrets.Count -eq 0) {
+            Write-Pass "All 5 required GitHub repository secrets are set (if NEST_OAUTH_CLIENT_ID changed, run setup-github-secrets.ps1 to update it)"
+        } else {
+            Write-FailItem "Missing GitHub repository secret(s): $($missingSecrets -join ', '). Run .\scripts\setup-github-secrets.ps1."
+        }
+    }
+}
+
+if ($androidClientIds.Count -gt 0) {
+    $daUrl = if (-not [string]::IsNullOrWhiteSpace($envSdmId)) { "https://console.nest.google.com/device-access/project/$envSdmId/information" } else { "https://console.nest.google.com/device-access/project-list" }
+    Write-Host "    [INFO] Google offers no API to read Device Access Console project settings; confirm OAuth Client ID at $daUrl is: $($androidClientIds -join ' OR ')" -ForegroundColor Gray
 }
 
 $xmlDbId = "(default)"

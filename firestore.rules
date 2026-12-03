@@ -37,7 +37,12 @@ service cloud.firestore {
     }
 
     match /pushRegistrations/{registrationId} {
-      allow get: if isSignedIn() && isValidId(registrationId) && existing().userId == request.auth.uid;
+      allow get: if isSignedIn() &&
+                      isValidId(registrationId) &&
+                      (
+                        (resource != null && existing().userId == request.auth.uid) ||
+                        (resource == null && registrationId.matches('^' + request.auth.uid + '_[a-zA-Z0-9_\\-]+$'))
+                      );
 
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
 

@@ -39,7 +39,8 @@ param(
     [string]$InvokerServiceAccountId = "nestinstant-pubsub-invoker",
     [string]$PubSubSubscriptionId = "nestinstant-doorbell",
     [string]$PubSubTopic = "",
-    [switch]$SkipOldProjectCleanup
+    [switch]$SkipOldProjectCleanup,
+    [switch]$DeployRulesOnly
 )
 
 Set-StrictMode -Version Latest
@@ -291,6 +292,71 @@ if ([string]::IsNullOrWhiteSpace($ReleaseSha1)) {
             Write-Ok "Extracted Release SHA-1 from keystore: $ReleaseSha1"
         }
     }
+}
+
+if ($DeployRulesOnly) {
+    Write-Step "DeployRulesOnly mode: resolving Firestore database in '$TargetProjectId'"
+    $dbListRes = Invoke-GCloud -AllowFailure -Args @(
+        "firestore", "databases", "list", "--project=$TargetProjectId", "--format=json"
+    )
+    $existingDbs = @()
+    if ($dbListRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($dbListRes.Output)) {
+        $parsedDbs = $dbListRes.Output | ConvertFrom-Json
+        if ($parsedDbs) { $existingDbs = @($parsedDbs) }
+    }
+    $FirestoreDatabaseId = "(default)"
+    $defaultDb = $existingDbs | Where-Object { $_.name -match '/databases/\(default\)$' } | Select-Object -First 1
+    if ($defaultDb) {
+        $FirestoreDatabaseId = "(default)"
+    } elseif ($existingDbs.Count -gt 0) {
+        $FirestoreDatabaseId = ([string]$existingDbs[0].name -split '/')[-1]
+    }
+    $rulesPath = Join-Path $RepoRoot "firestore.rules"
+    if (-not (Test-Path $rulesPath)) {
+        throw "firestore.rules not found at $rulesPath"
+    }
+    Write-Step "Deploying firestore.rules to '$TargetProjectId' ($FirestoreDatabaseId)"
+    $rulesContent = Get-Content -Path $rulesPath -Raw -Encoding UTF8
+    $rulesetRes = Invoke-GcpRest -Method "POST" `
+        -Uri "https://firebaserules.googleapis.com/v1/projects/$TargetProjectId/rulesets" `
+        -QuotaProjectId $TargetProjectId `
+        -Body @{
+            source = @{
+                files = @(
+                    @{
+                        name    = "firestore.rules"
+                        content = $rulesContent
+                    }
+                )
+            }
+        }
+    $rulesetName = [string]$rulesetRes.Data.name
+    $releaseId = if ($FirestoreDatabaseId -eq "(default)") { "cloud.firestore" } else { "cloud.firestore/$FirestoreDatabaseId" }
+    $releaseFullName = "projects/$TargetProjectId/releases/$releaseId"
+    $existingRelease = Invoke-GcpRest -AllowError -Method "GET" `
+        -Uri "https://firebaserules.googleapis.com/v1/$releaseFullName" `
+        -QuotaProjectId $TargetProjectId
+    if ($existingRelease.Success) {
+        $null = Invoke-GcpRest -Method "PATCH" `
+            -Uri "https://firebaserules.googleapis.com/v1/${releaseFullName}?updateMask=rulesetName" `
+            -QuotaProjectId $TargetProjectId `
+            -Body @{
+                release = @{
+                    name        = $releaseFullName
+                    rulesetName = $rulesetName
+                }
+            }
+    } else {
+        $null = Invoke-GcpRest -Method "POST" `
+            -Uri "https://firebaserules.googleapis.com/v1/projects/$TargetProjectId/releases" `
+            -QuotaProjectId $TargetProjectId `
+            -Body @{
+                name        = $releaseFullName
+                rulesetName = $rulesetName
+            }
+    }
+    Write-Ok "Deployed firestore.rules ($rulesetName) to '$TargetProjectId' ($FirestoreDatabaseId)"
+    return
 }
 
 # ---------------------------------------------------------------------------
@@ -937,13 +1003,23 @@ if ($pubsubTopicNotFound) {
 Write-Host "Pub/Sub SDM Topic   : $SdmTopic"
 Write-Host "Updated Repo Files  : app/google-services.json, app/src/main/res/values/firebase_applet_config.xml"
 
+$primaryAndroidClientId = ""
 if ($androidClients.Count -gt 0) {
     Write-Host "`nAndroid OAuth Client IDs in google-services.json:" -ForegroundColor Yellow
     foreach ($ac in $androidClients) {
+        $cid = [string](Get-Prop $ac "client_id" "")
+        if ([string]::IsNullOrWhiteSpace($primaryAndroidClientId)) { $primaryAndroidClientId = $cid }
         $info = Get-Prop $ac "android_info"
         $certHash = Get-Prop $info "certificate_hash" ""
-        Write-Host "  - $(Get-Prop $ac 'client_id' '') (sha1=$certHash)"
+        Write-Host "  - $cid (sha1=$certHash)"
     }
+}
+
+$envOAuthClientId = ""
+$localEnvFile = Join-Path $RepoRoot ".env"
+if (Test-Path $localEnvFile) {
+    $mClient = Select-String -Path $localEnvFile -Pattern '^\s*NEST_OAUTH_CLIENT_ID\s*=\s*(.+?)\s*$' | Select-Object -First 1
+    if ($mClient) { $envOAuthClientId = $mClient.Matches[0].Groups[1].Value.Trim() }
 }
 
 $manualItems = @()
@@ -958,7 +1034,13 @@ if (-not $isGoogleAuthEnabled) {
 if ($shaConflictEncountered) {
     $manualItems += "Release SHA-1 conflicted with an existing manual Android OAuth Client in '$TargetProjectId'. Delete the manual Android OAuth Client in Google Auth Platform -> Clients (https://console.cloud.google.com/auth/clients?project=$TargetProjectId), re-run this script so Firebase manages it cleanly, enable Custom URI Scheme on that client, and update NEST_OAUTH_CLIENT_ID in Device Access Console + GitHub Secrets."
 }
-$manualItems += "Confirm Google Auth Platform Audience is 'Testing' with your Test Users, Custom URI Scheme is enabled on your Android OAuth client, and NEST_OAUTH_CLIENT_ID matches in Device Access Console + GitHub Secrets."
+if (-not [string]::IsNullOrWhiteSpace($envOAuthClientId) -and -not [string]::IsNullOrWhiteSpace($primaryAndroidClientId) -and $envOAuthClientId -ne $primaryAndroidClientId) {
+    $manualItems += "Local .env NEST_OAUTH_CLIENT_ID ('$envOAuthClientId') differs from google-services.json ('$primaryAndroidClientId'). Update .env and run .\scripts\setup-github-secrets.ps1."
+} else {
+    $manualItems += "Run .\scripts\setup-github-secrets.ps1 if needed so GitHub Secret NEST_OAUTH_CLIENT_ID matches '$primaryAndroidClientId'."
+}
+$daInfoUrl = if (-not [string]::IsNullOrWhiteSpace($SdmProjectId)) { "https://console.nest.google.com/device-access/project/$SdmProjectId/information" } else { "https://console.nest.google.com/device-access/project-list" }
+$manualItems += "Google exposes no API for these UI-only settings—confirm once: (a) Audience is 'Testing' with your Test Users (https://console.cloud.google.com/auth/audience?project=$TargetProjectId), (b) 'Enable custom URI scheme' is checked on $primaryAndroidClientId (https://console.cloud.google.com/auth/clients?project=$TargetProjectId), and (c) Device Access Console OAuth Client ID equals '$primaryAndroidClientId' ($daInfoUrl)."
 
 if ($manualItems.Count -gt 0) {
     Write-Host "`nNext checks (Console / GitHub):" -ForegroundColor Yellow

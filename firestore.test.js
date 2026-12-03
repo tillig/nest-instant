@@ -57,11 +57,21 @@ test("Unauthenticated user: cannot read, list, create, update, or delete pushReg
   );
 });
 
-test("Authenticated owner: valid Kotlin-aligned create, filtered query, partial update, and delete succeed; unfiltered query fails", async () => {
+test("Authenticated owner: get before create, valid Kotlin-aligned create, filtered query, partial update, and delete succeed; unfiltered query fails", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const col = aliceDb.collection("pushRegistrations");
-  const ref = col.doc("alice_pixel_9");
+  const ref = col.doc(`${ALICE_UID}_pixel_9`);
   const created = new Date(Date.now() - 5000);
+
+  // First-time device check (docRef.get() before docRef.set()) must succeed for owner
+  const initialSnap = await assertSucceeds(ref.get());
+  if (initialSnap.exists) {
+    throw new Error("Expected initial snapshot not to exist yet");
+  }
+
+  // Non-owner must NOT be allowed to probe non-existent uid-prefixed docs either
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertFails(bobDb.collection("pushRegistrations").doc(`${ALICE_UID}_pixel_9`).get());
 
   await assertSucceeds(
     ref.set({
