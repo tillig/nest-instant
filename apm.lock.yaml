@@ -49,7 +49,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:fd35f58ac9c5537c75c540369e5ce41173db0c3f86ef834ab8493ea64ac52262
+  content_hash: sha256:ffb675ab33921fc90083e126093b541176b51948b7f2be0b13eb67be820efa20
 - kind: project-relative
   target: claude
   value: .claude/rules/relay.md
@@ -71,5 +71,5 @@ local_deployed_file_hashes:
   .claude/rules/github-actions.md: sha256:57e1d32a7f1ccec770f7de05b9d047069aacf296903842001ac8a291ce5d0701
   .claude/rules/kotlin-android.md: sha256:24faa27cee98af43c3d0529f17a833c9ae9a60accf4a47e0dfd02dde5fc9d45a
   .claude/rules/markdown.md: sha256:9d8369808199f5bff320ae478fe3d07e006242856d95972a93b40a2252e28eed
-  .claude/rules/powershell.md: sha256:fd35f58ac9c5537c75c540369e5ce41173db0c3f86ef834ab8493ea64ac52262
+  .claude/rules/powershell.md: sha256:ffb675ab33921fc90083e126093b541176b51948b7f2be0b13eb67be820efa20
   .claude/rules/relay.md: sha256:c2b0f5b6caab2be84cd526a41bcf8383b9de1a27163f81b500aaa263ec3070a6

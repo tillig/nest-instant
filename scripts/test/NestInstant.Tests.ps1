@@ -90,3 +90,18 @@ Describe 'Resolve-NestInstantConfiguration' {
         (Resolve-NestInstantConfiguration -ProjectId 'p' -SdmProjectId 's').PackageName | Should -Be 'com.aistudio.nestinstant.xrtkqz'
     }
 }
+
+Describe 'Get-NestInstantGitHubVariable' {
+    It 'Reads public build values, skipping placeholders and normalizing line endings' {
+        $envPath = Join-Path -Path $TestDrive -ChildPath '.env'
+        $jsonPath = Join-Path -Path $TestDrive -ChildPath 'google-services.json'
+        Set-Content -LiteralPath $envPath -Value @('NEST_SDM_PROJECT_ID=sdm-1', 'NEST_OAUTH_CLIENT_ID=YOUR_GOOGLE_OAUTH_CLIENT_ID')
+        [System.IO.File]::WriteAllText($jsonPath, "{`r`n  `"a`": 1`r`n}`r`n")
+
+        $values = Get-NestInstantGitHubVariable -DotEnvPath $envPath -GoogleServicesPath $jsonPath
+
+        $values['NEST_SDM_PROJECT_ID'] | Should -Be 'sdm-1'
+        $values.Contains('NEST_OAUTH_CLIENT_ID') | Should -BeFalse
+        $values['GOOGLE_SERVICES_JSON'] | Should -Be "{`n  `"a`": 1`n}"
+    }
+}

@@ -58,13 +58,13 @@ jobs:
           Invoke-Pester -Configuration $configuration
 
       # google-services.json is generated per project and not committed; the unit tests only
-      # need its shape, so a fixture stands in when the secret is unavailable.
+      # need its shape, so a fixture stands in when the variable is unavailable, as in forks.
       - name: Provide Firebase configuration
         env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ vars.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           else
             cp .github/ci/google-services.json app/google-services.json
           fi
@@ -106,18 +106,19 @@ jobs:
           fi
           { yes || true; } | "$SDKMANAGER" --licenses > /dev/null
 
-      - name: Write build configuration from secrets
+      # These values ship inside the public APK, so they are variables. Only signing is secret.
+      - name: Write build configuration
         env:
-          NEST_SDM_PROJECT_ID: ${{ secrets.NEST_SDM_PROJECT_ID }}
-          NEST_OAUTH_CLIENT_ID: ${{ secrets.NEST_OAUTH_CLIENT_ID }}
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          NEST_SDM_PROJECT_ID: ${{ vars.NEST_SDM_PROJECT_ID }}
+          NEST_OAUTH_CLIENT_ID: ${{ vars.NEST_OAUTH_CLIENT_ID }}
+          GOOGLE_SERVICES_JSON: ${{ vars.GOOGLE_SERVICES_JSON }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           printf 'NEST_SDM_PROJECT_ID=%s\nNEST_OAUTH_CLIENT_ID=%s\n' "$NEST_SDM_PROJECT_ID" "$NEST_OAUTH_CLIENT_ID" > .env
-          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/my-upload-key.jks"
 
-      # The same checks Set-NestInstantGitHubSecret.ps1 runs locally, so a bad secret fails here
+      # The same checks Set-NestInstantGitHubConfiguration.ps1 runs locally, so a bad value fails here
       # instead of shipping an APK that cannot sign in.
       - name: Validate build configuration
         shell: pwsh
