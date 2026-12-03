@@ -91,7 +91,7 @@ open class TokenAndPrefsStore(
         }
     }
 
-    suspend fun saveAuthSession(session: AuthSession) {
+    open suspend fun saveAuthSession(session: AuthSession) {
         context.nestInstantDataStore.edit { prefs ->
             prefs[Keys.ENC_ACCESS_TOKEN] = KeystoreCrypto.encrypt(session.accessToken)
             if (session.refreshToken.isNotBlank()) {

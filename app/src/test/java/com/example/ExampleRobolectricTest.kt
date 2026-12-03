@@ -1897,9 +1897,13 @@ class ExampleRobolectricTest {
         val app = ApplicationProvider.getApplicationContext<NestInstantApp>()
         org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val dao = NestInstantDatabase.getInstance(app).cachedCameraDao()
+        val storeField = NestInstantApp::class.java.getDeclaredField("prefsStore").apply { isAccessible = true }
+        val originalStore = app.prefsStore
+        val sessionStore = InMemorySessionStore(app)
+        storeField.set(app, sessionStore)
         kotlinx.coroutines.runBlocking {
-            app.prefsStore.updateDoorbellAlertsEnabled(true)
-            app.prefsStore.saveAuthSession(
+            sessionStore.updateDoorbellAlertsEnabled(true)
+            sessionStore.saveAuthSession(
                 AuthSession("tok", "ref", System.currentTimeMillis() + 3_600_000L, "resident@example.com")
             )
             dao.replaceAll(
@@ -1945,10 +1949,8 @@ class ExampleRobolectricTest {
                 posted.single().extras.getString(android.app.Notification.EXTRA_TITLE)!!.contains("Porch Doorbell")
             )
         } finally {
-            kotlinx.coroutines.runBlocking {
-                dao.clearAll()
-                app.prefsStore.clearAuthSession()
-            }
+            storeField.set(app, originalStore)
+            kotlinx.coroutines.runBlocking { dao.clearAll() }
         }
     }
 
@@ -2460,7 +2462,7 @@ class ExampleRobolectricTest {
     @Test
     fun `handleOAuthCallback signs into Firebase with the ID token from the Nest code exchange`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val prefsStore = object : TokenAndPrefsStore(context) {
+        val prefsStore = object : InMemorySessionStore(context) {
             override suspend fun consumePendingPkce(): Pair<String, String> = "verifier-1" to "state-1"
         }
         var firebaseIdToken: String? = null
@@ -2507,7 +2509,7 @@ class ExampleRobolectricTest {
     @Test
     fun `ensureFirebaseSignedIn restores push sign-in from the refresh token without user interaction`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val prefsStore = TokenAndPrefsStore(context)
+        val prefsStore = InMemorySessionStore(context)
         prefsStore.saveAuthSession(
             AuthSession(
                 accessToken = "access-old",
@@ -2695,6 +2697,16 @@ class ExampleRobolectricTest {
                 override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = factory() as T
             },
         )[com.example.ui.viewmodel.NestInstantViewModel::class.java]
+    }
+
+    // The real store encrypts with the Android Keystore, which Robolectric does not provide.
+    private open class InMemorySessionStore(context: Context) : TokenAndPrefsStore(context) {
+        private val session = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(null)
+        override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = session
+        override suspend fun getAuthSession(): AuthSession? = session.value
+        override suspend fun saveAuthSession(session: AuthSession) {
+            this.session.value = session
+        }
     }
 
     private class FakeSdmApiService : SdmApiService {
