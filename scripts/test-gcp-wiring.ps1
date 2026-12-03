@@ -333,12 +333,12 @@ if ($subRes.ExitCode -ne 0) {
 # ---------------------------------------------------------------------------
 Write-Step "3. Probing live Cloud Run relay + Firestore '(default)' access"
 if (-not [string]::IsNullOrWhiteSpace($RelayUrl)) {
-    # 3a. Verify unauthenticated access is rejected
-    $unauthResp = Invoke-HttpRaw -Method "GET" -Uri "$RelayUrl/healthz"
+    # 3a. Verify unauthenticated access is rejected (use /health — Google Frontend intercepts /healthz at the edge with 404)
+    $unauthResp = Invoke-HttpRaw -Method "GET" -Uri "$RelayUrl/health"
     if ($unauthResp.StatusCode -in @(401, 403)) {
-        Write-Pass "Unauthenticated GET /healthz rejected cleanly (HTTP $($unauthResp.StatusCode))"
+        Write-Pass "Unauthenticated GET /health rejected cleanly (HTTP $($unauthResp.StatusCode))"
     } elseif ($unauthResp.StatusCode -eq 404 -and ($runIngress -ne "all" -or $defaultUrlDisabled)) {
-        Write-WarnItem "Unauthenticated GET /healthz returned HTTP 404 at Google Frontend because ingress='$runIngress' / defaultUrlDisabled=$defaultUrlDisabled."
+        Write-WarnItem "Unauthenticated GET /health returned HTTP 404 at Google Frontend because ingress='$runIngress' / defaultUrlDisabled=$defaultUrlDisabled."
     } else {
         Write-FailItem "Expected HTTP 401/403 for unauthenticated request, got HTTP $($unauthResp.StatusCode)"
     }
@@ -375,11 +375,11 @@ if (-not [string]::IsNullOrWhiteSpace($RelayUrl)) {
     if (-not [string]::IsNullOrWhiteSpace($oidcJwt)) {
         $authHeaders = @{ "Authorization" = "Bearer $oidcJwt" }
 
-        $healthResp = Invoke-HttpRaw -Method "GET" -Uri "$RelayUrl/healthz" -Headers $authHeaders
+        $healthResp = Invoke-HttpRaw -Method "GET" -Uri "$RelayUrl/health" -Headers $authHeaders
         if ($healthResp.StatusCode -eq 200) {
-            Write-Pass "Authenticated GET /healthz succeeded (HTTP 200)"
+            Write-Pass "Authenticated GET /health succeeded (HTTP 200)"
         } else {
-            Write-FailItem "Authenticated GET /healthz returned HTTP $($healthResp.StatusCode) (if 403/404, re-run setup-gcp.ps1 to apply --ingress=all and grant your user roles/run.invoker)"
+            Write-FailItem "Authenticated GET /health returned HTTP $($healthResp.StatusCode) (if 403/404, re-run setup-gcp.ps1 to apply --ingress=all and grant your user roles/run.invoker)"
         }
 
         # Synthetic fresh chime for a dummy deviceId triggers a real Firestore query without sending any FCM push
