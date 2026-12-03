@@ -50,12 +50,17 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
+// Cloud Logging parses one JSON object per stdout line and reads `severity` and `message`.
+function structuredLog(severity, message, fields = {}) {
+  console.log(JSON.stringify({ severity, message, ...fields }));
+}
+
 function createRelayHandler({
   db,
   messaging,
   maxEventAgeMs = DEFAULT_MAX_EVENT_AGE_MS,
   nowFn = () => Date.now(),
-  logger = console,
+  log = structuredLog,
 }) {
   return async function handleRequest(req, res) {
     try {
@@ -71,7 +76,15 @@ function createRelayHandler({
         return;
       }
 
-      const body = await readJsonBody(req);
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        // Pub/Sub redelivers anything not acknowledged, and a malformed body never gets better.
+        log("WARNING", "Acknowledging unreadable push body", { error: err.message });
+        res.writeHead(204).end();
+        return;
+      }
       const nowMs = nowFn();
       const chime = parseDoorbellChimePushBody(body, nowMs);
 
@@ -82,7 +95,10 @@ function createRelayHandler({
       }
 
       if (!isFreshChimeEvent(chime.timestampMs, nowMs, maxEventAgeMs)) {
-        logger.info?.(`Dropping stale chime for device ${chime.deviceId} (age=${nowMs - chime.timestampMs}ms)`);
+        log("WARNING", "Dropping stale chime", {
+          deviceId: chime.deviceId,
+          ageMs: nowMs - chime.timestampMs,
+        });
         res.writeHead(204).end();
         return;
       }
@@ -106,6 +122,10 @@ function createRelayHandler({
 
       const tokens = Array.from(tokenToRefs.keys());
       if (tokens.length === 0) {
+        log("WARNING", "Chime has no registered phones", {
+          deviceId: chime.deviceId,
+          registrations: snapshot.docs.length,
+        });
         res.writeHead(204).end();
         return;
       }
@@ -121,7 +141,8 @@ function createRelayHandler({
         },
         android: {
           priority: "high",
-          ttl: 60_000,
+          // Matches the app's freshness window; a later alert is dropped on the phone anyway.
+          ttl: maxEventAgeMs,
         },
       };
 
@@ -134,7 +155,9 @@ function createRelayHandler({
           const refs = tokenToRefs.get(deadToken) || [];
           refs.forEach((ref) => {
             cleanupPromises.push(
-              ref.delete().catch((err) => logger.warn?.("Failed deleting stale registration", err))
+              ref.delete().catch((err) =>
+                log("WARNING", "Failed deleting stale registration", { error: err.message })
+              )
             );
           });
         }
@@ -143,10 +166,20 @@ function createRelayHandler({
         await Promise.all(cleanupPromises);
       }
 
+      const failures = batchResult.responses.filter((r) => !r.success);
+      log(failures.length > 0 ? "WARNING" : "INFO", "Chime relayed", {
+        deviceId: chime.deviceId,
+        tokens: tokens.length,
+        successCount: tokens.length - failures.length,
+        failureCount: failures.length,
+        errors: failures.map((r) => r.error?.code),
+        removedRegistrations: cleanupPromises.length,
+      });
+
       res.writeHead(204).end();
     } catch (err) {
       const status = err?.statusCode || 500;
-      logger.error?.("Relay error:", err);
+      log("ERROR", "Relay error", { error: err?.stack || String(err) });
       sendJson(res, status, { error: err?.message || "Internal error" });
     }
   };
