@@ -2686,6 +2686,83 @@ class ExampleRobolectricTest {
         }
     }
 
+    @Test
+    fun `launch refresh stays quiet and a user refresh joins it with the indicator`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(AuthSession("tok", "ref", System.currentTimeMillis() + 3_600_000L))
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var listCalls = 0
+        val sdmApi = object : SdmApiService {
+            override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse {
+                listCalls++
+                release.await()
+                return SdmDevicesResponse()
+            }
+
+            override suspend fun executeCommand(
+                bearerToken: String,
+                projectId: String,
+                deviceId: String,
+                body: ExecuteCommandRequest,
+            ): ExecuteCommandResponse = ExecuteCommandResponse()
+        }
+        val rtspManager = RtspPlayerManager(context)
+        val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok")
+            }
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                )
+            }
+            fun idleUntil(condition: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (System.currentTimeMillis() < deadline && !condition()) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                        .idleFor(java.time.Duration.ofMillis(20))
+                    Thread.sleep(10)
+                }
+            }
+
+            idleUntil { listCalls == 1 }
+            assertTrue(vm.uiState.value.isRefreshingDevices)
+            assertFalse("Launch refresh must not show the pull-to-refresh indicator", vm.uiState.value.isUserRefreshing)
+
+            vm.refreshCameras(userInitiated = true)
+            assertTrue(vm.uiState.value.isUserRefreshing)
+
+            release.complete(Unit)
+            idleUntil { !vm.uiState.value.isRefreshingDevices }
+            assertFalse(vm.uiState.value.isUserRefreshing)
+            assertEquals("The user refresh joins the running fetch", 1, listCalls)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
     private fun createVmForTest(
         store: androidx.lifecycle.ViewModelStore,
         factory: () -> com.example.ui.viewmodel.NestInstantViewModel,

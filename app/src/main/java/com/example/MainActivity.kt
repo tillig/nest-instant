@@ -213,7 +213,7 @@ private fun NestInstantRoot(
                         uiState = uiState,
                         exoPlayers = exoPlayers,
                         webRtcEngine = viewModel.webRtcEngine,
-                        onRefreshCameras = { viewModel.refreshCameras(recoverStalledStreams = true) },
+                        onRefreshCameras = { viewModel.refreshCameras(userInitiated = true) },
                         onStartStream = { viewModel.startStream(it) },
                         onToggleMute = { viewModel.toggleAudioMute(it) },
                         onSetTwoWayMic = { camId, enabled -> viewModel.setTwoWayMicEnabled(camId, enabled) },
