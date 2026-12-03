@@ -256,12 +256,29 @@ $runSvcRes = Invoke-GCloud -AllowFailure -Args @(
     "--project=$TargetProjectId", "--region=$Region", "--format=json"
 )
 $RelayUrl = ""
+$runIngress = "all"
+$defaultUrlDisabled = $false
 if ($runSvcRes.ExitCode -ne 0) {
     Write-FailItem "Cloud Run service '$CloudRunServiceName' not found in $TargetProjectId ($Region)"
 } else {
     $runSvc = $runSvcRes.Output | ConvertFrom-Json
     $RelayUrl = [string](Get-Prop (Get-Prop $runSvc "status") "url" "")
     Write-Pass "Cloud Run relay URL: $RelayUrl"
+
+    $svcMeta = Get-Prop $runSvc "metadata"
+    $svcAnnotations = Get-Prop $svcMeta "annotations"
+    $runIngress = [string](Get-Prop $svcAnnotations "run.googleapis.com/ingress" "all")
+    $defaultUrlDisabled = ([string](Get-Prop $svcAnnotations "run.googleapis.com/default-url-disabled" "false")) -eq "true"
+
+    if ($defaultUrlDisabled) {
+        Write-FailItem "Cloud Run default *.run.app URL is DISABLED (run.googleapis.com/default-url-disabled=true). Re-enable it in Cloud Run Networking."
+    } elseif ($runIngress -eq "internal-and-cloud-load-balancing") {
+        Write-FailItem "Cloud Run ingress is '$runIngress', which blocks direct Pub/Sub Push to *.run.app with 404. Re-run setup-gcp.ps1 to set --ingress=all."
+    } elseif ($runIngress -eq "internal") {
+        Write-WarnItem "Cloud Run ingress is 'internal' (causes HTTP 404 from external PC probes). Re-run setup-gcp.ps1 to switch to --ingress=all (still protected by --no-allow-unauthenticated)."
+    } else {
+        Write-Pass "Cloud Run ingress = '$runIngress'"
+    }
 
     $runPolRes = Invoke-GCloud -AllowFailure -Args @(
         "run", "services", "get-iam-policy", $CloudRunServiceName,
@@ -320,12 +337,15 @@ if (-not [string]::IsNullOrWhiteSpace($RelayUrl)) {
     $unauthResp = Invoke-HttpRaw -Method "GET" -Uri "$RelayUrl/healthz"
     if ($unauthResp.StatusCode -in @(401, 403)) {
         Write-Pass "Unauthenticated GET /healthz rejected cleanly (HTTP $($unauthResp.StatusCode))"
+    } elseif ($unauthResp.StatusCode -eq 404 -and ($runIngress -ne "all" -or $defaultUrlDisabled)) {
+        Write-WarnItem "Unauthenticated GET /healthz returned HTTP 404 at Google Frontend because ingress='$runIngress' / defaultUrlDisabled=$defaultUrlDisabled."
     } else {
         Write-FailItem "Expected HTTP 401/403 for unauthenticated request, got HTTP $($unauthResp.StatusCode)"
     }
 
-    # 3b. Mint an OIDC token as $InvokerSaEmail (same identity Pub/Sub uses)
+    # 3b. Acquire an OIDC ID token: prefer impersonating $InvokerSaEmail if allowed, else use caller's gcloud identity token
     $accessToken = (Invoke-GCloud -Args @("auth", "print-access-token")).Output
+    $oidcJwt = ""
     $idTokenBody = @{
         audience     = $RelayUrl
         includeEmail = $true
@@ -338,18 +358,28 @@ if (-not [string]::IsNullOrWhiteSpace($RelayUrl)) {
         } `
         -Body $idTokenBody
 
-    if ($idTokenResp.StatusCode -ne 200) {
-        Write-WarnItem "Could not mint OIDC ID token as $InvokerSaEmail (HTTP $($idTokenResp.StatusCode)) to test /pubsub-push directly."
-    } else {
+    if ($idTokenResp.StatusCode -eq 200) {
         $idTokenObj = if ($idTokenResp.Body -is [string]) { $idTokenResp.Body | ConvertFrom-Json } else { $idTokenResp.Body }
         $oidcJwt = [string](Get-Prop $idTokenObj "token" "")
+        Write-Pass "Minted OIDC ID token for $InvokerSaEmail"
+    } else {
+        $userIdTokenRes = Invoke-GCloud -AllowFailure -Args @("auth", "print-identity-token")
+        if ($userIdTokenRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($userIdTokenRes.Output)) {
+            $oidcJwt = $userIdTokenRes.Output
+            Write-Pass "Using active gcloud user ID token for direct probe (caller cannot impersonate $InvokerSaEmail directly)"
+        } else {
+            Write-WarnItem "Could not obtain an OIDC ID token for direct probe."
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($oidcJwt)) {
         $authHeaders = @{ "Authorization" = "Bearer $oidcJwt" }
 
         $healthResp = Invoke-HttpRaw -Method "GET" -Uri "$RelayUrl/healthz" -Headers $authHeaders
         if ($healthResp.StatusCode -eq 200) {
             Write-Pass "Authenticated GET /healthz succeeded (HTTP 200)"
         } else {
-            Write-FailItem "Authenticated GET /healthz returned HTTP $($healthResp.StatusCode): $($healthResp.Body)"
+            Write-FailItem "Authenticated GET /healthz returned HTTP $($healthResp.StatusCode) (if 403/404, re-run setup-gcp.ps1 to apply --ingress=all and grant your user roles/run.invoker)"
         }
 
         # Synthetic fresh chime for a dummy deviceId triggers a real Firestore query without sending any FCM push

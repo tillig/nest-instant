@@ -755,6 +755,7 @@ $null = Invoke-GCloud -StreamOutput -Args @(
     "--region=$Region",
     "--source=$relaySourceDir",
     "--service-account=$RelaySaEmail",
+    "--ingress=all",
     "--no-allow-unauthenticated",
     "--min-instances=0",
     "--max-instances=3",
@@ -779,6 +780,16 @@ $null = Invoke-GCloud -Args @(
     "--quiet"
 )
 Write-Ok "Granted roles/run.invoker on $CloudRunServiceName to $InvokerSaEmail"
+
+$null = Invoke-GCloud -AllowFailure -Args @(
+    "run", "services", "add-iam-policy-binding", $CloudRunServiceName,
+    "--project=$TargetProjectId",
+    "--region=$Region",
+    "--member=user:$activeAccount",
+    "--role=roles/run.invoker",
+    "--quiet"
+)
+Write-Ok "Granted roles/run.invoker on $CloudRunServiceName to $activeAccount (for CLI health/wiring probes)"
 
 Write-Step "Creating or updating Pub/Sub Push subscription ('$PubSubSubscriptionId') in '$TargetProjectId'"
 $PushEndpoint = "$RelayUrl/pubsub-push"
