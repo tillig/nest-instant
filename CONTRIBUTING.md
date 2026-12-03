@@ -28,6 +28,10 @@ The script is **resilient and idempotent**—it inspects existing resources befo
 
 > **Note:** Google Auth Platform consent screen (`Testing` + `Test users`), **Custom URI scheme** toggle, and enabling the **Google** provider under Firebase **Authentication → Sign-in method** are flagged cleanly at the end of the script if not yet enabled (Google does not expose a `gcloud` command for OAuth consent screens).
 
+Companion scripts in `scripts/`:
+- **`scripts/setup-github-secrets.ps1`** — Uses the GitHub CLI (`gh`) to set or verify the CI release secrets (`NEST_SDM_PROJECT_ID`, `NEST_OAUTH_CLIENT_ID`, `RELEASE_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_PASSWORD`) and validates your keystore password locally via `keytool`.
+- **`scripts/test-gcp-wiring.ps1`** — Verifies local Firebase config, IAM bindings, Pub/Sub Push OIDC config, private Cloud Run health + Firestore `(default)` query probes, live `pushRegistrations` count, and optionally (`-TriggerLivePush`) sends a synthetic chime through Pub/Sub to your phone.
+
 ---
 
 ## Architecture Overview (Zero-Cost Production Push)
@@ -295,7 +299,7 @@ base64 -w 0 my-upload-key.jks
 
 ### GitHub Repository Secrets (`.github/workflows/release.yml`)
 
-Configure under GitHub repository → **Settings → Secrets and variables → Actions → Repository secrets**:
+Run **`scripts/setup-github-secrets.ps1`** (uses `gh` CLI) or configure manually under GitHub repository → **Settings → Secrets and variables → Actions → Repository secrets**:
 
 | Secret Name | Required? | Value / Format | Source |
 | :--- | :--- | :--- | :--- |
