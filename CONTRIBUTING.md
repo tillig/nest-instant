@@ -36,7 +36,7 @@ NestInstant delivers background doorbell ring notifications even when the Androi
 
 ```text
 Nest Doorbell Chime
-  └─▶ Google SDM Topic (projects/sdm-prod/topics/enterprise-<NEST_SDM_PROJECT_ID>)
+  └─▶ Google SDM Topic (e.g., projects/tillig-nest-instant/topics/nest-events or projects/sdm-prod/topics/enterprise-<NEST_SDM_PROJECT_ID>)
         └─▶ Pub/Sub Push Subscription (OIDC-authenticated)
               └─▶ Cloud Run Relay (/backend/relay, Node.js 22, min-instances=0)
                     ├─▶ Queries Firestore pushRegistrations where cameraIds array-contains deviceId & alertsEnabled == true
@@ -106,7 +106,7 @@ Set a $1 billing budget alert in GCP Billing for peace of mind.
 Run `scripts/setup-gcp.ps1` (recommended) or enable in **`tillig-nest-instant`** via **APIs & Services → Library** / `gcloud services enable`:
 
 1. **Smart Device Management API** (`smartdevicemanagement.googleapis.com`) — Lists Nest devices, negotiates WebRTC/RTSP streams, and generates doorbell snapshots.
-2. **Cloud Pub/Sub API** (`pubsub.googleapis.com`) — Receives Nest `sdm-prod` events and pushes them to Cloud Run.
+2. **Cloud Pub/Sub API** (`pubsub.googleapis.com`) — Receives Nest SDM events (via a project topic such as `nest-events` or `sdm-prod`) and pushes them to Cloud Run.
 3. **Cloud Run Admin API** (`run.googleapis.com`), **Cloud Build API** (`cloudbuild.googleapis.com`), and **Artifact Registry API** (`artifactregistry.googleapis.com`) — Builds and hosts `/backend/relay`.
 4. **Cloud Firestore API** (`firestore.googleapis.com`), **Firebase Management API** (`firebase.googleapis.com`), **Firebase Rules API** (`firebaserules.googleapis.com`), **Identity Toolkit API** (`identitytoolkit.googleapis.com`), and **Firebase Cloud Messaging API** (`fcm.googleapis.com`) — Powers Auth, `pushRegistrations` storage, and FCM delivery.
 
@@ -159,9 +159,10 @@ NestInstant uses Jetpack **Credential Manager** (`GetSignInWithGoogleOption` usi
    - Ensure **Events** (Pub/Sub) is **Enabled**.
 3. Record:
    - **Project ID** (UUID) → **`NEST_SDM_PROJECT_ID`**.
-   - **Pub/Sub Topic**:
+   - **Pub/Sub Topic**: Either a custom topic in your GCP project (e.g., `projects/tillig-nest-instant/topics/nest-events`) or the SDM-managed topic:
      ```text
-     projects/sdm-prod/topics/enterprise-<NEST_SDM_PROJECT_ID>
+     projects/tillig-nest-instant/topics/nest-events
+     # or projects/sdm-prod/topics/enterprise-<NEST_SDM_PROJECT_ID>
      ```
 
 ---
@@ -227,16 +228,17 @@ gcloud projects add-iam-policy-binding "$FIREBASE_PROJECT_ID" \
    ```
    Also make sure the Google-managed Pub/Sub service agent (`service-<gcp-project-number>@gcp-sa-pubsub.iam.gserviceaccount.com`) has `roles/iam.serviceAccountTokenCreator` (GCP Console prompts/grants this automatically when setting OIDC push in UI).
 2. In **GCP Console → Pub/Sub → Subscriptions**, create a new subscription (or edit your existing `nestinstant-doorbell` subscription):
-   - **Cloud Pub/Sub topic** *(Enter manually)*:
+   - **Cloud Pub/Sub topic**:
      ```text
-     projects/sdm-prod/topics/enterprise-<NEST_SDM_PROJECT_ID>
+     projects/tillig-nest-instant/topics/nest-events
+     # or projects/sdm-prod/topics/enterprise-<NEST_SDM_PROJECT_ID>
      ```
    - **Delivery type**: **Push**
    - **Endpoint URL**:
      ```text
      https://<your-cloud-run-url>/pubsub-push
      ```
-   - **Enable authentication**: **Checked** → select `nestinstant-pubsub-invoker@<your-gcp-project-id>.iam.gserviceaccount.com`.
+   - **Enable authentication**: **Checked** → select `nestinstant-pubsub-invoker@tillig-nest-instant.iam.gserviceaccount.com`.
    - **Message retention duration**: **`10 minutes`** (automatically expires unacknowledged messages so nothing queues up).
    - **Retain acknowledged messages**: **Unchecked / Off**
    - **Enable dead lettering**: **Unchecked / Off**
@@ -245,7 +247,7 @@ gcloud projects add-iam-policy-binding "$FIREBASE_PROJECT_ID" \
 
 ### 6.3 Activate the Nest Event Stream (First-Run Gotcha)
 
-Google does not begin publishing events to `projects/sdm-prod/topics/enterprise-...` until **both**:
+Google does not begin publishing events to your configured SDM Pub/Sub topic until **both**:
 1. Events are enabled in the Device Access Console and your Pub/Sub push subscription is attached to the topic.
 2. A user signs into the app and calls `GET /v1/enterprises/{projectId}/devices` (which NestInstant does automatically on sign-in and pull-to-refresh).
 

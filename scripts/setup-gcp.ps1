@@ -38,6 +38,7 @@ param(
     [string]$RelayServiceAccountId = "nestinstant-relay-sa",
     [string]$InvokerServiceAccountId = "nestinstant-pubsub-invoker",
     [string]$PubSubSubscriptionId = "nestinstant-doorbell",
+    [string]$PubSubTopic = "",
     [switch]$SkipOldProjectCleanup
 )
 
@@ -246,7 +247,8 @@ $targetProjInfo = (Invoke-GCloud -Args @("projects", "describe", $TargetProjectI
 $TargetProjectNumber = [string]$targetProjInfo.projectNumber
 Write-Ok "Target project '$TargetProjectId' found (projectNumber=$TargetProjectNumber)"
 
-# Resolve SDM Project ID from parameter, .env, or existing Pub/Sub subscription
+# Resolve Pub/Sub topic if already passed or discoverable from existing subscription or project topics,
+# and resolve SDM Project ID from parameter or .env (only strictly required for sdm-prod enterprise-<uuid> fallback).
 if ([string]::IsNullOrWhiteSpace($SdmProjectId)) {
     $envFile = Join-Path $RepoRoot ".env"
     if (Test-Path $envFile) {
@@ -269,12 +271,6 @@ if ([string]::IsNullOrWhiteSpace($SdmProjectId)) {
         $SdmProjectId = $Matches[1]
         Write-Ok "Detected NEST_SDM_PROJECT_ID from existing subscription '$PubSubSubscriptionId': $SdmProjectId"
     }
-}
-if ([string]::IsNullOrWhiteSpace($SdmProjectId)) {
-    $SdmProjectId = (Read-Host "Enter your Google Device Access Project ID (UUID)").Trim()
-}
-if ([string]::IsNullOrWhiteSpace($SdmProjectId)) {
-    throw "NEST_SDM_PROJECT_ID is required to attach the Pub/Sub push subscription."
 }
 
 # Optionally extract Release SHA-1 from keystore if KeystorePath was given or default file exists
@@ -785,13 +781,66 @@ $null = Invoke-GCloud -Args @(
 Write-Ok "Granted roles/run.invoker on $CloudRunServiceName to $InvokerSaEmail"
 
 Write-Step "Creating or updating Pub/Sub Push subscription ('$PubSubSubscriptionId') in '$TargetProjectId'"
-$SdmTopic = "projects/sdm-prod/topics/enterprise-$SdmProjectId"
 $PushEndpoint = "$RelayUrl/pubsub-push"
 
 $subCheck = Invoke-GCloud -AllowFailure -Args @(
     "pubsub", "subscriptions", "describe", $PubSubSubscriptionId,
     "--project=$TargetProjectId", "--format=json"
 )
+
+# Resolve the target Pub/Sub topic cleanly:
+# 1. Explicit -PubSubTopic parameter (supports short name like "nest-events" or full "projects/.../topics/...")
+# 2. Existing topics in $TargetProjectId (prefers "nest-events", or a single user topic)
+# 3. Existing subscription's topic (if not already handled above)
+# 4. Fallback to Google SDM-managed topic "projects/sdm-prod/topics/enterprise-$SdmProjectId"
+$SdmTopic = ""
+if (-not [string]::IsNullOrWhiteSpace($PubSubTopic)) {
+    if ($PubSubTopic -match '^projects/[^/]+/topics/[^/]+$') {
+        $SdmTopic = $PubSubTopic
+    } else {
+        $SdmTopic = "projects/$TargetProjectId/topics/$PubSubTopic"
+    }
+    Write-Ok "Using specified Pub/Sub topic: $SdmTopic"
+}
+
+if ([string]::IsNullOrWhiteSpace($SdmTopic)) {
+    $topicsListRes = Invoke-GCloud -AllowFailure -Args @(
+        "pubsub", "topics", "list", "--project=$TargetProjectId", "--format=value(name)"
+    )
+    if ($topicsListRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($topicsListRes.Output)) {
+        $projTopics = @($topicsListRes.Output -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $preferred = $projTopics | Where-Object { $_ -eq "projects/$TargetProjectId/topics/nest-events" } | Select-Object -First 1
+        if ($preferred) {
+            $SdmTopic = $preferred
+            Write-Ok "Discovered Pub/Sub topic in '$TargetProjectId': $SdmTopic"
+        } elseif ($projTopics.Count -eq 1) {
+            $SdmTopic = $projTopics[0]
+            Write-Ok "Discovered Pub/Sub topic in '$TargetProjectId': $SdmTopic"
+        } elseif ($projTopics.Count -gt 1) {
+            Write-Warn "Multiple topics found in '$TargetProjectId': $($projTopics -join ', '). Pass -PubSubTopic to pick one explicitly."
+        }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($SdmTopic) -and $subCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($subCheck.Output)) {
+    $existingSubTmp = $subCheck.Output | ConvertFrom-Json
+    $existingSubTopic = [string](Get-Prop $existingSubTmp "topic" "")
+    if (-not [string]::IsNullOrWhiteSpace($existingSubTopic)) {
+        $SdmTopic = $existingSubTopic
+        Write-Ok "Reusing existing subscription topic: $SdmTopic"
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($SdmTopic)) {
+    if ([string]::IsNullOrWhiteSpace($SdmProjectId)) {
+        $SdmProjectId = (Read-Host "Enter your Google Device Access Project ID (UUID)").Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($SdmProjectId)) {
+        throw "Could not auto-detect a Pub/Sub topic in '$TargetProjectId', and NEST_SDM_PROJECT_ID was not provided."
+    }
+    $SdmTopic = "projects/sdm-prod/topics/enterprise-$SdmProjectId"
+    Write-Ok "Using Google SDM-managed topic: $SdmTopic"
+}
 
 $pubsubTopicNotFound = $false
 $subActionArgs = $null
