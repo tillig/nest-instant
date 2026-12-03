@@ -104,10 +104,7 @@ class NestCameraRepository(
                         .thenBy { it.displayName.lowercase(Locale.ROOT) }
                 )
 
-            cameraDao.clearAll()
-            if (cameras.isNotEmpty()) {
-                cameraDao.upsertAll(cameras.map { CachedCameraEntity.fromDomain(it) })
-            }
+            cameraDao.replaceAll(cameras.map { CachedCameraEntity.fromDomain(it) })
 
             Result.success(cameras)
         } catch (e: CancellationException) {

@@ -63,12 +63,6 @@ sealed interface StreamState {
     ) : StreamState
 }
 
-data class VerifiedGoogleAccount(
-    val email: String,
-    val displayName: String?,
-    val idToken: String,
-)
-
 data class AuthSession(
     val accessToken: String,
     val refreshToken: String,

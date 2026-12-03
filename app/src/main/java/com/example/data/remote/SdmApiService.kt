@@ -65,14 +65,15 @@ object NetworkModule {
             .build()
     }
 
-    // Tuned for instant handshake: fail fast on hung sockets so 5s stream watchdog can retry immediately
+    // Stream commands for battery cameras wait for the camera to wake, so a short read timeout
+    // aborts calls that would have succeeded and the retry starts the wake over again.
     val okHttpClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
             .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
-            .callTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
 
         if (BuildConfig.DEBUG) {

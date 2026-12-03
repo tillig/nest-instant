@@ -10,6 +10,7 @@ data class OAuthTokenResponse(
     @Json(name = "refresh_token") val refreshToken: String? = null,
     @Json(name = "token_type") val tokenType: String? = null,
     @Json(name = "scope") val scope: String? = null,
+    @Json(name = "id_token") val idToken: String? = null,
 )
 
 @JsonClass(generateAdapter = true)

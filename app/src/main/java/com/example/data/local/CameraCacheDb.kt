@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import com.example.data.model.CameraDeviceType
 import com.example.data.model.NestCamera
 import com.example.data.model.StreamProtocol
@@ -94,6 +95,13 @@ interface CachedCameraDao {
 
     @Query("DELETE FROM cached_cameras")
     suspend fun clearAll()
+
+    // One transaction, so observers never see the empty table between the delete and the insert.
+    @Transaction
+    suspend fun replaceAll(cameras: List<CachedCameraEntity>) {
+        clearAll()
+        upsertAll(cameras)
+    }
 }
 
 @Database(entities = [CachedCameraEntity::class], version = 4, exportSchema = false)

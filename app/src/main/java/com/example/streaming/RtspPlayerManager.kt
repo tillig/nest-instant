@@ -50,14 +50,27 @@ open class RtspPlayerManager(private val appContext: Context) {
             .setLoadControl(loadControl)
             .build()
 
+        // Nest serves RTSP over TLS, which carries media interleaved on the TCP connection. Trying
+        // UDP first only adds the UDP timeout before Media3 falls back to TCP.
         val rtspMediaSource = RtspMediaSource.Factory()
-            .setForceUseRtpTcp(false)
-            .setTimeoutMs(5_000L)
+            .setForceUseRtpTcp(true)
+            .setTimeoutMs(8_000L)
             .createMediaSource(MediaItem.fromUri(streamUrl))
 
-        val listener = object : Player.Listener {
-            override fun onRenderedFirstFrame() {
+        var reportedFirstFrame = false
+        val reportFirstFrame = {
+            if (!reportedFirstFrame) {
+                reportedFirstFrame = true
                 onFirstFrameRendered()
+            }
+        }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() = reportFirstFrame()
+
+            // A player with no surface, such as a grid tile scrolled out of view, never renders a
+            // frame, but reaching READY means media is flowing.
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) reportFirstFrame()
             }
 
             override fun onPlayerError(error: PlaybackException) {
