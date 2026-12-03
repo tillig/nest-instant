@@ -44,7 +44,7 @@ jobs:
           { yes || true; } | "$SDKMANAGER" --licenses > /dev/null
 
       - name: Run push relay tests
-        run: node --test backend/relay/test/
+        run: node --test backend/relay/test/relay.test.js
 
       - name: Run script tests and analysis
         shell: pwsh

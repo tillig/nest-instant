@@ -48,7 +48,7 @@ Copy `.env.example` to `.env`, or let the deployment write it, then:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
-node --test backend/relay/test/
+node --test backend/relay/test/relay.test.js
 firebase emulators:exec --only firestore --project demo-test "node --test firestore.test.js"
 ```
 

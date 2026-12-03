@@ -25,7 +25,7 @@ A change that makes either of these slower or less reliable is a regression, how
 ## Build and Test
 
 - Android unit and Robolectric tests: `./gradlew :app:testDebugUnitTest`
-- Relay tests: `node --test backend/relay/test/`
+- Relay tests: `node --test backend/relay/test/relay.test.js`
 - Firestore rules tests: `firebase emulators:exec --only firestore --project demo-test "node --test firestore.test.js"`
 
 Build configuration comes from `.env` (copy `.env.example`) through the Secrets Gradle Plugin, plus `app/google-services.json`, which `scripts/` downloads. Neither is committed.

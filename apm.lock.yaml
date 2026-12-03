@@ -7,24 +7,6 @@ dependencies: []
 deployments:
 - kind: project-relative
   target: claude
-  value: .claude/rules/commit.md
-  runtime: null
-  scope: project
-  owners:
-  - .
-  active_owner: .
-  content_hash: sha256:2e622f44e2a441225a01a3fd061aa83ab2290c46d1f7c5de73c482e4ced74dfc
-- kind: project-relative
-  target: claude
-  value: .claude/rules/documentation.md
-  runtime: null
-  scope: project
-  owners:
-  - .
-  active_owner: .
-  content_hash: sha256:0380ae06d7337d647592741f1beee120791f97fefc94039e0f13306dd1c0a903
-- kind: project-relative
-  target: claude
   value: .claude/rules/firestore.md
   runtime: null
   scope: project
@@ -70,24 +52,6 @@ deployments:
   content_hash: sha256:fd35f58ac9c5537c75c540369e5ce41173db0c3f86ef834ab8493ea64ac52262
 - kind: project-relative
   target: claude
-  value: .claude/rules/project-context.md
-  runtime: null
-  scope: project
-  owners:
-  - .
-  active_owner: .
-  content_hash: sha256:83d2a893830d26d2427f8b26612b8a061dcf226f8d541f9e2c9a78b3a45d5780
-- kind: project-relative
-  target: claude
-  value: .claude/rules/pull-request.md
-  runtime: null
-  scope: project
-  owners:
-  - .
-  active_owner: .
-  content_hash: sha256:cce5666f8e92ce8ec76e211dd28c7b4dfc1a5fd5268629ac4ebca09887d94854
-- kind: project-relative
-  target: claude
   value: .claude/rules/relay.md
   runtime: null
   scope: project
@@ -96,24 +60,16 @@ deployments:
   active_owner: .
   content_hash: sha256:c2b0f5b6caab2be84cd526a41bcf8383b9de1a27163f81b500aaa263ec3070a6
 local_deployed_files:
-- .claude/rules/commit.md
-- .claude/rules/documentation.md
 - .claude/rules/firestore.md
 - .claude/rules/github-actions.md
 - .claude/rules/kotlin-android.md
 - .claude/rules/markdown.md
 - .claude/rules/powershell.md
-- .claude/rules/project-context.md
-- .claude/rules/pull-request.md
 - .claude/rules/relay.md
 local_deployed_file_hashes:
-  .claude/rules/commit.md: sha256:2e622f44e2a441225a01a3fd061aa83ab2290c46d1f7c5de73c482e4ced74dfc
-  .claude/rules/documentation.md: sha256:0380ae06d7337d647592741f1beee120791f97fefc94039e0f13306dd1c0a903
   .claude/rules/firestore.md: sha256:550b6e76f517507d8e54d0792593a63af4a42ded9ca0011c3538eea232702858
   .claude/rules/github-actions.md: sha256:57e1d32a7f1ccec770f7de05b9d047069aacf296903842001ac8a291ce5d0701
   .claude/rules/kotlin-android.md: sha256:24faa27cee98af43c3d0529f17a833c9ae9a60accf4a47e0dfd02dde5fc9d45a
   .claude/rules/markdown.md: sha256:9d8369808199f5bff320ae478fe3d07e006242856d95972a93b40a2252e28eed
   .claude/rules/powershell.md: sha256:fd35f58ac9c5537c75c540369e5ce41173db0c3f86ef834ab8493ea64ac52262
-  .claude/rules/project-context.md: sha256:83d2a893830d26d2427f8b26612b8a061dcf226f8d541f9e2c9a78b3a45d5780
-  .claude/rules/pull-request.md: sha256:cce5666f8e92ce8ec76e211dd28c7b4dfc1a5fd5268629ac4ebca09887d94854
   .claude/rules/relay.md: sha256:c2b0f5b6caab2be84cd526a41bcf8383b9de1a27163f81b500aaa263ec3070a6
