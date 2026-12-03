@@ -341,9 +341,10 @@ if ('Push' -in $Check) {
 
 if ('GitHub' -in $Check) {
     if (-not $Repository) {
-        $remote = (Invoke-NativeCommand -FilePath 'git' -ArgumentList @('-C', $config.Paths.Root, 'remote', 'get-url', 'origin')).Output
-        $Repository = [regex]::Match($remote, 'github\.com[:/](.+?)(\.git)?$').Groups[1].Value
+        $Repository = Get-GitHubRepository -RepositoryRoot $config.Paths.Root
     }
+    $fix = 'Run Set-NestInstantGitHubConfiguration.ps1.'
+
     $secrets = Invoke-NativeCommand -FilePath 'gh' -AllowFailure -ArgumentList @('secret', 'list', '--repo', $Repository, '--json', 'name')
     if ($secrets.ExitCode -ne 0) {
         Add-Check -Resource 'GitHub secrets' -Status 'Fail' -Detail "Cannot list secrets for ${Repository}: $($secrets.Error)"
@@ -351,7 +352,43 @@ if ('GitHub' -in $Check) {
     else {
         $names = @(($secrets.Output | ConvertFrom-Json).name)
         $missing = @($config.RequiredGitHubSecret | Where-Object { $_ -notin $names })
-        if ($missing.Count -eq 0) { Add-Check -Resource 'GitHub secrets' -Status 'Pass' -Detail "All set on $Repository. Values cannot be read back; Set-NestInstantGitHubSecret.ps1 rewrites them." } else { Add-Check -Resource 'GitHub secrets' -Status 'Fail' -Detail "Missing on ${Repository}: $($missing -join ', ')" }
+        if ($missing.Count -eq 0) {
+            Add-Check -Resource 'GitHub secrets' -Status 'Pass' -Detail 'Signing secrets are set. GitHub cannot return their values to check them.'
+        }
+        else {
+            Add-Check -Resource 'GitHub secrets' -Status 'Fail' -Detail "Missing on ${Repository}: $($missing -join ', '). $fix"
+        }
+        $legacy = @($config.LegacyGitHubSecret | Where-Object { $_ -in $names })
+        if ($legacy.Count -gt 0) {
+            Add-Check -Resource 'Legacy GitHub secrets' -Status 'Warn' -Detail "$($legacy -join ', ') are now variables; the workflow ignores these secrets. $fix"
+        }
+    }
+
+    $variables = Invoke-NativeCommand -FilePath 'gh' -AllowFailure -ArgumentList @('variable', 'list', '--repo', $Repository, '--json', 'name,value')
+    if ($variables.ExitCode -ne 0) {
+        Add-Check -Resource 'GitHub variables' -Status 'Fail' -Detail "Cannot list variables for ${Repository}: $($variables.Error)"
+    }
+    else {
+        $remote = @{}
+        foreach ($variable in @($variables.Output | ConvertFrom-Json)) {
+            $remote[$variable.name] = ConvertTo-NormalizedText -Text $variable.value
+        }
+        $local = Get-NestInstantGitHubVariable -DotEnvPath $config.Paths.DotEnv -GoogleServicesPath $config.Paths.GoogleServices
+        foreach ($name in $config.RequiredGitHubVariable) {
+            if (-not $remote.ContainsKey($name)) {
+                Add-Check -Resource "GitHub variable $name" -Status 'Fail' -Detail "Not set on $Repository. $fix"
+            }
+            elseif (-not $local.Contains($name)) {
+                Add-Check -Resource "GitHub variable $name" -Status 'Warn' -Detail 'Set, but there is no local value to compare it with.'
+            }
+            elseif ($remote[$name] -ne $local[$name]) {
+                # CI would build a release that does not match this project.
+                Add-Check -Resource "GitHub variable $name" -Status 'Fail' -Detail "Differs from the local build configuration. $fix"
+            }
+            else {
+                Add-Check -Resource "GitHub variable $name" -Status 'Pass' -Detail 'Matches the local build configuration'
+            }
+        }
     }
 }
 

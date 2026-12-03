@@ -7,7 +7,7 @@ paths:
 
 # PowerShell
 
-The scripts in `scripts/` provision and validate everything outside the APK: the Google Cloud project, Firebase, the relay, Pub/Sub, and the GitHub repository secrets. They run under PowerShell 7 on Windows, macOS, and Linux, and nobody is around to answer prompts.
+The scripts in `scripts/` provision and validate everything outside the APK: the Google Cloud project, Firebase, the relay, Pub/Sub, and the GitHub Actions variables and secrets. They run under PowerShell 7 on Windows, macOS, and Linux, and nobody is around to answer prompts.
 
 ## Idempotence
 

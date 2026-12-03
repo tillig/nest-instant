@@ -30,13 +30,25 @@ $script:RelayProjectRole = @(
     'roles/firebasecloudmessaging.admin'
 )
 
+# Only the signing key is secret. Everything else ships inside the public APK, so it is stored
+# as readable Actions variables that Test-NestInstant.ps1 can compare with the local build.
 $script:RequiredGitHubSecret = @(
-    'GOOGLE_SERVICES_JSON_BASE64',
     'KEY_PASSWORD',
     'KEYSTORE_PASSWORD',
-    'NEST_OAUTH_CLIENT_ID',
-    'NEST_SDM_PROJECT_ID',
     'RELEASE_KEYSTORE_BASE64'
+)
+
+$script:RequiredGitHubVariable = @(
+    'GOOGLE_SERVICES_JSON',
+    'NEST_OAUTH_CLIENT_ID',
+    'NEST_SDM_PROJECT_ID'
+)
+
+# Earlier versions stored the public values as secrets.
+$script:LegacyGitHubSecret = @(
+    'GOOGLE_SERVICES_JSON_BASE64',
+    'NEST_OAUTH_CLIENT_ID',
+    'NEST_SDM_PROJECT_ID'
 )
 
 function Get-PropertyValue {
@@ -563,6 +575,91 @@ function Get-AndroidOAuthClient {
     }
 }
 
+function ConvertTo-NormalizedText {
+    <#
+    .SYNOPSIS
+        Normalizes line endings and trims surrounding whitespace so stored values compare equal to local files.
+    .PARAMETER Text
+        The text to normalize. Null becomes an empty string.
+    .EXAMPLE
+        ConvertTo-NormalizedText -Text (Get-Content -LiteralPath ./app/google-services.json -Raw)
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Text
+    )
+
+    return ([string]$Text).Replace("`r`n", "`n").Trim()
+}
+
+function Get-NestInstantGitHubVariable {
+    <#
+    .SYNOPSIS
+        Returns the GitHub Actions variable values the release workflow needs, read from the local build configuration.
+    .DESCRIPTION
+        Values come from .env and app/google-services.json, which Deploy-NestInstant.ps1 writes. A missing file or key is left out, so callers can tell what the local build cannot supply.
+    .PARAMETER DotEnvPath
+        The .env file.
+    .PARAMETER GoogleServicesPath
+        The google-services.json file.
+    .EXAMPLE
+        Get-NestInstantGitHubVariable -DotEnvPath ./.env -GoogleServicesPath ./app/google-services.json
+    #>
+    [CmdletBinding()]
+    [OutputType([System.Collections.Specialized.OrderedDictionary])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$DotEnvPath,
+
+        [Parameter(Mandatory)]
+        [string]$GoogleServicesPath
+    )
+
+    $values = [ordered]@{}
+    $dotEnv = Read-DotEnv -Path $DotEnvPath
+    $placeholders = @{
+        NEST_SDM_PROJECT_ID  = 'YOUR_DEVICE_ACCESS_PROJECT_ID'
+        NEST_OAUTH_CLIENT_ID = 'YOUR_GOOGLE_OAUTH_CLIENT_ID'
+    }
+    foreach ($key in $placeholders.Keys | Sort-Object) {
+        $value = ConvertTo-NormalizedText -Text (Get-PropertyValue -InputObject $dotEnv -Name $key -Default '')
+        if ($value -and $value -ne $placeholders[$key]) {
+            $values[$key] = $value
+        }
+    }
+    if (Test-Path -LiteralPath $GoogleServicesPath) {
+        $values['GOOGLE_SERVICES_JSON'] = ConvertTo-NormalizedText -Text (Get-Content -LiteralPath $GoogleServicesPath -Raw)
+    }
+    return $values
+}
+
+function Get-GitHubRepository {
+    <#
+    .SYNOPSIS
+        Returns owner/name for the repository's GitHub origin remote.
+    .PARAMETER RepositoryRoot
+        The repository root.
+    .EXAMPLE
+        Get-GitHubRepository -RepositoryRoot .
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$RepositoryRoot
+    )
+
+    $remote = (Invoke-NativeCommand -FilePath 'git' -ArgumentList @('-C', $RepositoryRoot, 'remote', 'get-url', 'origin')).Output
+    $repository = [regex]::Match($remote, 'github\.com[:/](.+?)(\.git)?$').Groups[1].Value
+    if (-not $repository) {
+        throw "Cannot find a GitHub repository in origin '$remote'. Pass -Repository."
+    }
+    return $repository
+}
+
 function Resolve-NestInstantConfiguration {
     <#
     .SYNOPSIS
@@ -632,6 +729,8 @@ function Resolve-NestInstantConfiguration {
         RequiredApi          = $script:RequiredApi
         RelayProjectRole     = $script:RelayProjectRole
         RequiredGitHubSecret = $script:RequiredGitHubSecret
+        RequiredGitHubVariable = $script:RequiredGitHubVariable
+        LegacyGitHubSecret   = $script:LegacyGitHubSecret
         SdmPublisherMember   = $script:SdmPublisherMember
         Paths                = $paths
     }
@@ -671,10 +770,13 @@ function Write-NestInstantResult {
 
 Export-ModuleMember -Function @(
     'ConvertTo-CertificateHash',
+    'ConvertTo-NormalizedText',
     'Get-AndroidApplicationId',
     'Get-AndroidOAuthClient',
     'Get-GcpAccessToken',
+    'Get-GitHubRepository',
     'Get-KeystoreFingerprint',
+    'Get-NestInstantGitHubVariable',
     'Get-PropertyValue',
     'Get-RelaySourceHash',
     'Invoke-GCloud',

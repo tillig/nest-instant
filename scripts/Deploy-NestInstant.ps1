@@ -584,7 +584,7 @@ if (-not [string]::IsNullOrWhiteSpace($RemoveFromProjectId)) {
 
 $clientId = if ($null -ne $androidClient) { $androidClient.ClientId } else { 'NEST_OAUTH_CLIENT_ID' }
 $manualSteps.Add("Confirm once, since Google has no API for these: the OAuth audience is Testing with every user listed as a test user (https://console.cloud.google.com/auth/audience?project=$project); 'Enable custom URI scheme' is on for $clientId (https://console.cloud.google.com/auth/clients?project=$project); and the Device Access project uses $clientId with Pub/Sub events on $topic (https://console.nest.google.com/device-access/project/$($config.SdmProjectId)/information).")
-$manualSteps.Add('Run ./scripts/Set-NestInstantGitHubSecret.ps1 so CI builds with this configuration.')
+$manualSteps.Add('Run ./scripts/Set-NestInstantGitHubConfiguration.ps1 so CI builds with this configuration.')
 
 $index = 1
 foreach ($step in $manualSteps) {
