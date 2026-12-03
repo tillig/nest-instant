@@ -294,14 +294,40 @@ open class NestOAuthManager(
         }
     }
 
+    open suspend fun resumePendingFirebaseGoogleSignIn(): CredentialCheckResult? {
+        val pending = Firebase.auth.pendingAuthResult ?: return null
+        return try {
+            val authResult = pending.await()
+            val email = authResult.user?.email
+                ?: authResult.additionalUserInfo?.profile?.get("email") as? String
+                ?: ""
+            val displayName = authResult.user?.displayName
+            if (email.isBlank()) {
+                null
+            } else {
+                store.saveVerifiedAccount(email = email, displayName = displayName)
+                CredentialCheckResult.Verified(
+                    account = VerifiedGoogleAccount(
+                        email = email,
+                        displayName = displayName,
+                        idToken = "",
+                    ),
+                    firebaseAuthError = null,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed recovering pending Firebase Google sign-in", e)
+            null
+        }
+    }
+
     /**
-     * Launches Nest Partner Connections OAuth2 Authorization Code + PKCE flow in
-     * Chrome Custom Tabs. Note: Partner Connections Manager appends its own `login_hint`
-     * when redirecting to `accounts.google.com`, so we must not pass `login_hint` here.
+     * Generates and persists PKCE state, returning the Nest Partner Connections URI
+     * ready to be launched from a resumed Activity.
      */
-    suspend fun launchNestPartnerAuth(
-        context: Context,
-    ): Result<Unit> = runCatching {
+    open suspend fun createPartnerAuthUri(): Result<Uri> = runCatching {
         val config = getConfigStatus()
         require(config.isReadyForOAuth) {
             "Configure NEST_SDM_PROJECT_ID and NEST_OAUTH_CLIENT_ID in AI Studio Secrets first."
@@ -312,13 +338,18 @@ open class NestOAuthManager(
         val state = generateRandomState()
         store.savePendingPkce(verifier = verifier, state = state)
 
-        val authUri = buildPartnerConnectionUri(
+        buildPartnerConnectionUri(
             projectId = config.projectId,
             clientId = config.clientId,
             codeChallenge = challenge,
             state = state,
         )
+    }
 
+    /**
+     * Opens the Partner Connections URI in Chrome Custom Tabs from a live, resumed Activity.
+     */
+    fun openPartnerAuthBrowser(context: Context, authUri: Uri): Result<Unit> = runCatching {
         val customTabsIntent = CustomTabsIntent.Builder(customTabsSession)
             .setDefaultColorSchemeParams(
                 CustomTabColorSchemeParams.Builder()
@@ -333,10 +364,24 @@ open class NestOAuthManager(
             customTabsIntent.launchUrl(context, authUri)
         } catch (_: Exception) {
             val fallbackIntent = Intent(Intent.ACTION_VIEW, authUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             context.startActivity(fallbackIntent)
         }
+    }
+
+    /**
+     * Launches Nest Partner Connections OAuth2 Authorization Code + PKCE flow in
+     * Chrome Custom Tabs. Note: Partner Connections Manager appends its own `login_hint`
+     * when redirecting to `accounts.google.com`, so we must not pass `login_hint` here.
+     */
+    suspend fun launchNestPartnerAuth(
+        context: Context,
+    ): Result<Unit> {
+        val uri = createPartnerAuthUri().getOrElse { return Result.failure(it) }
+        return openPartnerAuthBrowser(context, uri)
     }
 
     internal fun buildPartnerConnectionUri(

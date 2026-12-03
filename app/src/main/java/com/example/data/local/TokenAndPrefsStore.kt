@@ -116,14 +116,14 @@ open class TokenAndPrefsStore(
         }
     }
 
-    suspend fun savePendingPkce(verifier: String, state: String) {
+    open suspend fun savePendingPkce(verifier: String, state: String) {
         context.nestInstantDataStore.edit { prefs ->
             prefs[Keys.PKCE_VERIFIER] = KeystoreCrypto.encrypt(verifier)
             prefs[Keys.OAUTH_STATE] = state
         }
     }
 
-    suspend fun consumePendingPkce(): Pair<String, String>? {
+    open suspend fun consumePendingPkce(): Pair<String, String>? {
         val prefs = context.nestInstantDataStore.data.first()
         val verifier = KeystoreCrypto.decrypt(prefs[Keys.PKCE_VERIFIER].orEmpty())
         val state = prefs[Keys.OAUTH_STATE].orEmpty()

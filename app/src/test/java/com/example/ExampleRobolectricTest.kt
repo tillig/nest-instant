@@ -866,6 +866,7 @@ class ExampleRobolectricTest {
             }
         }
         val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
         try {
             prefsStore.updatePreferWebRtc(false)
 
@@ -943,13 +944,15 @@ class ExampleRobolectricTest {
                 prefsStore = prefsStore,
             )
 
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
-                prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                )
+            }
 
             // Wait until both online cameras reach StreamState.Live simultaneously
             val deadline = System.currentTimeMillis() + 5_000L
@@ -1002,6 +1005,9 @@ class ExampleRobolectricTest {
             assertTrue(statesAfterWake["cam-2"] is StreamState.Live)
             assertTrue(generateCalls > callsBeforeSleep)
         } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
@@ -1288,6 +1294,7 @@ class ExampleRobolectricTest {
             }
         }
         val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
         try {
             prefsStore.updatePreferWebRtc(false)
             val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
@@ -1344,14 +1351,16 @@ class ExampleRobolectricTest {
                 prefsStore = prefsStore,
             )
 
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
-                prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-                streamFirstFrameTimeoutMs = 120L,
-            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    streamFirstFrameTimeoutMs = 120L,
+                )
+            }
 
             val deadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < deadline) {
@@ -1368,6 +1377,9 @@ class ExampleRobolectricTest {
             assertTrue((finalState as StreamState.Error).message.contains("5s"))
             assertEquals(3, generateCalls)
         } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
@@ -1415,6 +1427,7 @@ class ExampleRobolectricTest {
             }
         }
         val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
         try {
             prefsStore.updatePreferWebRtc(false)
             val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
@@ -1479,16 +1492,18 @@ class ExampleRobolectricTest {
                 prefsStore = prefsStore,
             )
 
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
-                prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-                streamFirstFrameTimeoutMs = 5_000L,
-                streamStaggerMs = 0L,
-                rateLimitBaseDelayMs = 60L,
-            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    streamFirstFrameTimeoutMs = 5_000L,
+                    streamStaggerMs = 0L,
+                    rateLimitBaseDelayMs = 60L,
+                )
+            }
 
             val deadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < deadline) {
@@ -1504,6 +1519,9 @@ class ExampleRobolectricTest {
             assertTrue("Expected StreamState.Live after 429 retry, got $finalState", finalState is StreamState.Live)
             assertEquals(2, generateCalls)
         } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
@@ -1531,6 +1549,7 @@ class ExampleRobolectricTest {
         }
         val rtspManager = RtspPlayerManager(context)
         val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
         try {
             prefsStore.updatePreferWebRtc(false)
             val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
@@ -1586,16 +1605,18 @@ class ExampleRobolectricTest {
                 prefsStore = prefsStore,
             )
 
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
-                prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-                streamFirstFrameTimeoutMs = 5_000L,
-                streamStaggerMs = 0L,
-                rateLimitBaseDelayMs = 40L,
-            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    streamFirstFrameTimeoutMs = 5_000L,
+                    streamStaggerMs = 0L,
+                    rateLimitBaseDelayMs = 40L,
+                )
+            }
 
             val deadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < deadline) {
@@ -1612,6 +1633,9 @@ class ExampleRobolectricTest {
             assertTrue((finalState as StreamState.Error).message.contains("429"))
             assertEquals(4, generateCalls)
         } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
@@ -2139,7 +2163,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
         composeRule.onNodeWithTag("link_push_account_button").assertDoesNotExist()
         composeRule.onNodeWithTag("push_registration_status").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Log out & sign back in to finish linking").assertIsDisplayed()
+        composeRule.onNodeWithText("Pending sign-in").assertIsDisplayed()
 
         linkedState = true
         syncedState = true
@@ -2210,6 +2234,7 @@ class ExampleRobolectricTest {
         }
         val rtspManager = RtspPlayerManager(context)
         val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
         try {
             val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
                 override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
@@ -2255,14 +2280,16 @@ class ExampleRobolectricTest {
                 prefsStore = prefsStore,
             )
 
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
-                prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-                pushRegistrar = fakeRegistrar,
-            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    pushRegistrar = fakeRegistrar,
+                )
+            }
 
             val syncDeadline = System.currentTimeMillis() + 3_000L
             while (System.currentTimeMillis() < syncDeadline &&
@@ -2295,6 +2322,9 @@ class ExampleRobolectricTest {
             assertTrue(vm.uiState.value.cameras.isEmpty())
             assertFalse(vm.uiState.value.isPushSynced)
         } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
@@ -2308,11 +2338,16 @@ class ExampleRobolectricTest {
             .allowMainThreadQueries()
             .build()
         val sessionFlow = kotlinx.coroutines.flow.MutableStateFlow<AuthSession?>(null)
+        var savedPkce: Pair<String, String>? = null
         val prefsStore = object : TokenAndPrefsStore(context) {
             override val authSessionFlow: kotlinx.coroutines.flow.Flow<AuthSession?> = sessionFlow
+            override suspend fun savePendingPkce(verifier: String, state: String) {
+                savedPkce = verifier to state
+            }
         }
         val rtspManager = RtspPlayerManager(context)
         val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
         try {
             var nextCredResult: com.example.data.auth.CredentialCheckResult =
                 com.example.data.auth.CredentialCheckResult.Unavailable("No Google credential on device.")
@@ -2345,14 +2380,16 @@ class ExampleRobolectricTest {
                 ): Result<Unit> = Result.success(Unit)
                 override suspend fun unregisterCurrentDevice(): Result<Unit> = Result.success(Unit)
             }
-            val vm = com.example.ui.viewmodel.NestInstantViewModel(
-                oAuthManager = oauthManager,
-                cameraRepository = repo,
-                prefsStore = prefsStore,
-                webRtcEngine = webRtcEngine,
-                rtspPlayerManager = rtspManager,
-                pushRegistrar = unlinkedRegistrar,
-            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    pushRegistrar = unlinkedRegistrar,
+                )
+            }
 
             vm.launchNestConnect(context)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -2372,7 +2409,34 @@ class ExampleRobolectricTest {
             assertEquals("resident@example.com", vm.uiState.value.verifiedAccountEmail)
             assertEquals("Firebase Auth SHA-1 mismatch", vm.uiState.value.authError)
             assertFalse(vm.uiState.value.isCheckingCredential)
+            assertNull(vm.uiState.value.pendingPartnerAuthUri)
+
+            nextCredResult = com.example.data.auth.CredentialCheckResult.Verified(
+                account = com.example.data.model.VerifiedGoogleAccount(
+                    email = "resident@example.com",
+                    displayName = "Resident",
+                    idToken = "id-tok",
+                ),
+                firebaseAuthError = null,
+            )
+            vm.launchNestConnect(context)
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline && vm.uiState.value.pendingPartnerAuthUri == null) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(20))
+                Thread.sleep(10)
+            }
+            val launchedUri = vm.uiState.value.pendingPartnerAuthUri
+            assertEquals("nestservices.google.com", launchedUri?.host)
+            assertNull(launchedUri?.getQueryParameter("login_hint"))
+            assertTrue("Expected PKCE saved, authError=${vm.uiState.value.authError}", savedPkce != null)
+            assertNull(vm.uiState.value.authError)
+            vm.consumePendingPartnerAuthUri()
+            assertNull(vm.uiState.value.pendingPartnerAuthUri)
         } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
             rtspManager.release()
             webRtcEngine.closeAllSessions()
             db.close()
@@ -2429,6 +2493,72 @@ class ExampleRobolectricTest {
         val reason = (result as com.example.data.auth.CredentialCheckResult.Unavailable).reason
         assertTrue("Expected #$webProjectNum in '$reason'", reason.contains("#$webProjectNum"))
         assertTrue("Expected #$mismatchedProjectNum in '$reason'", reason.contains("#$mismatchedProjectNum"))
+    }
+
+    @Test
+    fun `connectScreen shows only single Sign in with Google button without second Authorize step`() {
+        var clicked = 0
+        composeRule.setContent {
+            NestInstantTheme {
+                com.example.ui.screens.ConnectScreen(
+                    configStatus = SdmConfigStatus(
+                        projectId = "test-project-id",
+                        clientId = "test-client-id",
+                        hasClientSecret = false,
+                    ),
+                    authStatus = com.example.ui.viewmodel.AuthStatus.SIGNED_OUT,
+                    isCheckingCredential = false,
+                    authError = null,
+                    onConnectClick = { clicked++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("connect_nest_button").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, clicked)
+        composeRule.onNodeWithText("Sign in with Google").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Authorize Nest Cameras").assertDoesNotExist()
+    }
+
+    @Test
+    fun `settingsScreen invokes onSignOut immediately on single click without confirmation dialog`() {
+        var signOutClicks = 0
+        composeRule.setContent {
+            NestInstantTheme {
+                com.example.ui.screens.SettingsScreen(
+                    uiState = com.example.ui.viewmodel.NestInstantUiState(
+                        configStatus = SdmConfigStatus(
+                            projectId = "test-project-id",
+                            clientId = "test-client-id",
+                            hasClientSecret = false,
+                        ),
+                    ),
+                    onPreferWebRtcChanged = {},
+                    onMuteOnStartChanged = {},
+                    onRtspBufferChanged = {},
+                    onShowStreamingDiagnosticsChanged = {},
+                    onSignOut = { signOutClicks++ },
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("sign_out_button").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, signOutClicks)
+        composeRule.onNodeWithTag("confirm_sign_out_button").assertDoesNotExist()
+    }
+
+    private fun createVmForTest(
+        store: androidx.lifecycle.ViewModelStore,
+        factory: () -> com.example.ui.viewmodel.NestInstantViewModel,
+    ): com.example.ui.viewmodel.NestInstantViewModel {
+        return androidx.lifecycle.ViewModelProvider(
+            store,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = factory() as T
+            },
+        )[com.example.ui.viewmodel.NestInstantViewModel::class.java]
     }
 
     private class FakeSdmApiService : SdmApiService {

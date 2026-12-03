@@ -63,6 +63,8 @@ data class NestInstantUiState(
     val isCheckingCredential: Boolean = false,
     val verifiedAccountEmail: String? = null,
     val tokenExpiresAtEpochMs: Long? = null,
+    val pendingPartnerAuthUri: Uri? = null,
+    val isSigningOut: Boolean = false,
     val instantDoorbellPendingCameraId: String? = null,
     val isPushAccountLinked: Boolean = false,
     val isPushSynced: Boolean = false,
@@ -308,7 +310,7 @@ class NestInstantViewModel(
                 is CredentialCheckResult.Unavailable -> {
                     _uiState.update {
                         it.copy(
-                            pushSyncError = "Sign out and sign back in once to complete doorbell push setup.",
+                            pushSyncError = "Push alerts require signing in again.",
                         )
                     }
                 }
@@ -316,9 +318,45 @@ class NestInstantViewModel(
         }
     }
 
+    fun resumePendingSignInIfAny() {
+        if (_uiState.value.authStatus != AuthStatus.SIGNED_OUT ||
+            _uiState.value.pendingPartnerAuthUri != null ||
+            _uiState.value.isCheckingCredential
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            val resumed = oAuthManager.resumePendingFirebaseGoogleSignIn() ?: return@launch
+            if (resumed is CredentialCheckResult.Verified && resumed.firebaseAuthError == null) {
+                oAuthManager.createPartnerAuthUri()
+                    .onSuccess { uri ->
+                        _uiState.update {
+                            it.copy(
+                                verifiedAccountEmail = resumed.account.email,
+                                pushSyncError = null,
+                                pendingPartnerAuthUri = uri,
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
+                        }
+                    }
+            }
+        }
+    }
+
     fun launchNestConnect(activityContext: Context) {
         viewModelScope.launch {
-            _uiState.update { it.copy(authError = null, pushSyncError = null, isCheckingCredential = true) }
+            _uiState.update {
+                it.copy(
+                    authError = null,
+                    pushSyncError = null,
+                    pendingPartnerAuthUri = null,
+                    isCheckingCredential = true,
+                )
+            }
             val existingEmail = _uiState.value.verifiedAccountEmail
             val needsFirebaseAuth = !pushRegistrar.isPushSignedIn()
             if (existingEmail.isNullOrBlank() || needsFirebaseAuth) {
@@ -357,13 +395,32 @@ class NestInstantViewModel(
                 }
             }
 
-            _uiState.update { it.copy(isCheckingCredential = false) }
-            oAuthManager.launchNestPartnerAuth(activityContext).onFailure { err ->
-                _uiState.update {
-                    it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
+            oAuthManager.createPartnerAuthUri()
+                .onSuccess { uri ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingCredential = false,
+                            pendingPartnerAuthUri = uri,
+                        )
+                    }
                 }
-            }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingCredential = false,
+                            authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.",
+                        )
+                    }
+                }
         }
+    }
+
+    fun consumePendingPartnerAuthUri() {
+        _uiState.update { it.copy(pendingPartnerAuthUri = null) }
+    }
+
+    fun reportAuthError(message: String) {
+        _uiState.update { it.copy(authError = message) }
     }
 
     fun handleOAuthRedirect(uri: Uri) {
@@ -1245,6 +1302,8 @@ class NestInstantViewModel(
     }
 
     fun signOut(context: Context) {
+        if (_uiState.value.isSigningOut) return
+        _uiState.update { it.copy(isSigningOut = true) }
         pushSyncJob?.cancel()
         pushSyncJob = null
         rateLimitRetryJobs.values.forEach { it.cancel() }
@@ -1259,7 +1318,9 @@ class NestInstantViewModel(
             withContext(NonCancellable) {
                 jobEntries.forEach { (_, job) -> job.cancelAndJoin() }
                 teardownAllCamerasInternal()
-                pushRegistrar.unregisterCurrentDevice()
+                withTimeoutOrNull(2_500L) {
+                    pushRegistrar.unregisterCurrentDevice()
+                }
                 oAuthManager.clearCredentialState(context)
                 cameraRepository.clearAllLocalData()
             }
@@ -1268,6 +1329,9 @@ class NestInstantViewModel(
             _uiState.update {
                 it.copy(
                     authStatus = AuthStatus.SIGNED_OUT,
+                    isSigningOut = false,
+                    pendingPartnerAuthUri = null,
+                    isCheckingCredential = false,
                     cameras = emptyList(),
                     streamStates = emptyMap(),
                     verifiedAccountEmail = null,

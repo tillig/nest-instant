@@ -4,6 +4,7 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -20,10 +21,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -36,6 +42,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.NestInstantTheme
 import com.example.ui.viewmodel.AuthStatus
 import com.example.ui.viewmodel.NestInstantViewModel
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -70,6 +77,14 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     isInPictureInPictureMode = inPipMode,
                     onConnectClick = { viewModel.launchNestConnect(this) },
+                    onLaunchPartnerAuthBrowser = { uri ->
+                        (application as NestInstantApp).oAuthManager.openPartnerAuthBrowser(this, uri)
+                            .onFailure { err ->
+                                viewModel.reportAuthError(
+                                    err.localizedMessage ?: "Failed to open Google Nest sign-in."
+                                )
+                            }
+                    },
                     onRestoreSilentGoogleSession = { viewModel.restoreSilentGoogleSession(this) },
                     onSignOut = { viewModel.signOut(this) },
                     onEnterPip = { enterVideoPipMode() },
@@ -82,6 +97,11 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         viewModel.warmupBrowser(this)
         viewModel.onAppForegrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.resumePendingSignInIfAny()
     }
 
     override fun onStop() {
@@ -136,6 +156,7 @@ private fun NestInstantRoot(
     viewModel: NestInstantViewModel,
     isInPictureInPictureMode: Boolean,
     onConnectClick: () -> Unit,
+    onLaunchPartnerAuthBrowser: (Uri) -> Unit,
     onRestoreSilentGoogleSession: () -> Unit,
     onSignOut: () -> Unit,
     onEnterPip: () -> Unit,
@@ -143,6 +164,19 @@ private fun NestInstantRoot(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val exoPlayers by viewModel.activeExoPlayers.collectAsStateWithLifecycle()
     val navController = rememberNavController()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentPendingPartnerAuthUri by rememberUpdatedState(uiState.pendingPartnerAuthUri)
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow { currentPendingPartnerAuthUri }
+                .filterNotNull()
+                .collect { uri ->
+                    viewModel.consumePendingPartnerAuthUri()
+                    onLaunchPartnerAuthBrowser(uri)
+                }
+        }
+    }
 
     when (uiState.authStatus) {
         AuthStatus.CHECKING -> {
@@ -161,7 +195,6 @@ private fun NestInstantRoot(
                 configStatus = uiState.configStatus,
                 authStatus = uiState.authStatus,
                 isCheckingCredential = uiState.isCheckingCredential,
-                verifiedAccountEmail = uiState.verifiedAccountEmail,
                 authError = uiState.authError,
                 onConnectClick = onConnectClick,
             )

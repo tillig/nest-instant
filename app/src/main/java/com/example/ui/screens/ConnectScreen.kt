@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Doorbell
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Link
@@ -58,7 +57,6 @@ fun ConnectScreen(
     configStatus: SdmConfigStatus,
     authStatus: AuthStatus,
     isCheckingCredential: Boolean,
-    verifiedAccountEmail: String?,
     authError: String?,
     onConnectClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -186,33 +184,6 @@ fun ConnectScreen(
                 }
             }
 
-            if (!verifiedAccountEmail.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "Google account ready: $verifiedAccountEmail",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-
             Button(
                 onClick = onConnectClick,
                 enabled = configStatus.isReadyForOAuth &&
@@ -237,9 +208,9 @@ fun ConnectScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = if (isCheckingCredential) {
-                            "Verifying Google account…"
+                            "Signing in…"
                         } else {
-                            "Completing authorization…"
+                            "Completing sign-in…"
                         },
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -251,11 +222,7 @@ fun ConnectScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = if (verifiedAccountEmail != null) {
-                            "Authorize Nest Cameras"
-                        } else {
-                            "Sign in with Google"
-                        },
+                        text = "Sign in with Google",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                     )

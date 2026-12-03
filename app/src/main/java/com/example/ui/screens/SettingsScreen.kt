@@ -30,8 +30,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -43,7 +43,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -85,7 +84,6 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var showSignOutDialog by remember { mutableStateOf(false) }
     var notificationsEnabled by remember {
         mutableStateOf(DoorbellNotificationHelper.areNotificationsEnabled(context))
     }
@@ -255,7 +253,7 @@ fun SettingsScreen(
                         )
 
                         val pushRegistrationStatus = when {
-                            !uiState.isPushAccountLinked -> "Log out & sign back in to finish linking"
+                            !uiState.isPushAccountLinked -> "Pending sign-in"
                             !uiState.pushSyncError.isNullOrBlank() -> "Sync failed"
                             uiState.isPushSynced -> {
                                 val count = uiState.syncedPushCameraCount
@@ -392,7 +390,8 @@ fun SettingsScreen(
                 }
 
                 OutlinedButton(
-                    onClick = { showSignOutDialog = true },
+                    onClick = onSignOut,
+                    enabled = !uiState.isSigningOut,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
@@ -403,41 +402,25 @@ fun SettingsScreen(
                         .heightIn(min = 52.dp)
                         .testTag("sign_out_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Logout,
-                        contentDescription = null,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Log out")
+                    if (uiState.isSigningOut) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.height(18.dp).width(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Logging out…")
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = null,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(text = "Log out")
+                    }
                 }
             }
         }
-    }
-
-    if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
-            title = { Text("Log out?") },
-            text = {
-                Text("You'll need to sign back in with your Google account to view your cameras.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showSignOutDialog = false
-                        onSignOut()
-                    },
-                    modifier = Modifier.testTag("confirm_sign_out_button"),
-                ) {
-                    Text("Log out", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
     }
 }
 
