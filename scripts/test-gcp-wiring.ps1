@@ -187,13 +187,16 @@ if (-not (Test-Path $gsPath)) {
 
     if ($androidClients.Count -gt 0) {
         $androidClientIds = @($androidClients | ForEach-Object { [string](Get-Prop $_ "client_id" "") } | Where-Object { $_ })
-        Write-Pass "Android OAuth client(s) in google-services.json: $($androidClientIds -join ', ')"
+        $androidShaHashes = @($androidClients | ForEach-Object { [string](Get-Prop (Get-Prop $_ "android_info") "certificate_hash" "") } | Where-Object { $_ })
+        Write-Pass "Android OAuth client(s) in google-services.json: $($androidClientIds -join ', ') (sha1=$($androidShaHashes -join ', '))"
     } else {
         Write-FailItem "No Android OAuth client (client_type=1) found in google-services.json"
     }
 
+    $localWebClientId = ""
     if ($webClients.Count -gt 0) {
-        Write-Pass "Found Web OAuth client (default_web_client_id / client_type=3) for Credential Manager"
+        $localWebClientId = [string](Get-Prop $webClients[0] "client_id" "")
+        Write-Pass "Found Web OAuth client (default_web_client_id / client_type=3): $localWebClientId"
     } else {
         Write-FailItem "Missing Web OAuth client (client_type=3). Ensure Google Sign-In is enabled in Firebase Auth and re-run setup-gcp.ps1."
     }
@@ -260,10 +263,63 @@ if (-not (Test-Path $appletCfgPath)) {
 # ---------------------------------------------------------------------------
 # 2. GCP Project, Firestore, IAM, Cloud Run, Pub/Sub configuration checks
 # ---------------------------------------------------------------------------
-Write-Step "2. Verifying GCP project resources & IAM bindings in '$TargetProjectId'"
+Write-Step "2. Verifying GCP project resources, Firebase Auth & IAM bindings in '$TargetProjectId'"
 $projInfo = (Invoke-GCloud -Args @("projects", "describe", $TargetProjectId, "--format=json")).Output | ConvertFrom-Json
 $TargetProjectNumber = [string]$projInfo.projectNumber
 Write-Pass "Project '$TargetProjectId' reachable (#$TargetProjectNumber)"
+
+$checkToken = (Invoke-GCloud -Args @("auth", "print-access-token")).Output
+$idpResp = Invoke-HttpRaw -Method "GET" `
+    -Uri "https://identitytoolkit.googleapis.com/admin/v2/projects/$TargetProjectId/defaultSupportedIdpConfigs/google.com" `
+    -Headers @{
+        "Authorization"       = "Bearer $checkToken"
+        "x-goog-user-project" = $TargetProjectId
+    }
+if ($idpResp.StatusCode -ne 200) {
+    Write-FailItem "Firebase Authentication Google Sign-In is NOT enabled in '$TargetProjectId' (HTTP $($idpResp.StatusCode)). Enable it in Firebase Console."
+} else {
+    $idpObj = if ($idpResp.Body -is [string]) { $idpResp.Body | ConvertFrom-Json } else { $idpResp.Body }
+    $idpEnabled = (Get-Prop $idpObj "enabled" $false) -eq $true
+    $idpClientId = [string](Get-Prop $idpObj "clientId" "")
+    if (-not $idpEnabled) {
+        Write-FailItem "Firebase Authentication Google Sign-In provider is disabled in '$TargetProjectId'."
+    } elseif ($localWebClientId -and $idpClientId -and $idpClientId -ne $localWebClientId) {
+        Write-FailItem "Firebase Auth google.com clientId ('$idpClientId') != google-services.json default_web_client_id ('$localWebClientId'). Re-run setup-gcp.ps1."
+    } else {
+        Write-Pass "Firebase Auth Google Sign-In enabled (clientId=$idpClientId)"
+    }
+}
+
+$fbAppsResp = Invoke-HttpRaw -Method "GET" `
+    -Uri "https://firebase.googleapis.com/v1beta1/projects/$TargetProjectId/androidApps" `
+    -Headers @{
+        "Authorization"       = "Bearer $checkToken"
+        "x-goog-user-project" = $TargetProjectId
+    }
+if ($fbAppsResp.StatusCode -eq 200) {
+    $fbAppsData = if ($fbAppsResp.Body -is [string]) { $fbAppsResp.Body | ConvertFrom-Json } else { $fbAppsResp.Body }
+    $fbApp = @((Get-Prop $fbAppsData "apps" @())) | Where-Object { (Get-Prop $_ "packageName" "") -eq "com.aistudio.nestinstant.xrtkqz" -and (Get-Prop $_ "state" "") -ne "DELETED" } | Select-Object -First 1
+    if ($null -eq $fbApp) {
+        Write-FailItem "Firebase Android App 'com.aistudio.nestinstant.xrtkqz' not found in '$TargetProjectId'."
+    } else {
+        $fbAppName = [string](Get-Prop $fbApp "name" "")
+        $shaResp = Invoke-HttpRaw -Method "GET" `
+            -Uri "https://firebase.googleapis.com/v1beta1/$fbAppName/sha" `
+            -Headers @{
+                "Authorization"       = "Bearer $checkToken"
+                "x-goog-user-project" = $TargetProjectId
+            }
+        if ($shaResp.StatusCode -eq 200) {
+            $shaObj = if ($shaResp.Body -is [string]) { $shaResp.Body | ConvertFrom-Json } else { $shaResp.Body }
+            $certs = @((Get-Prop $shaObj "certificates" @()) | ForEach-Object { [string](Get-Prop $_ "shaHash" "") })
+            if ($certs.Count -gt 0) {
+                Write-Pass "Firebase Android App registered SHA-1s: $($certs -join ', ')"
+            } else {
+                Write-FailItem "No SHA-1 certificates registered on Firebase Android App '$fbAppName' (causes Credential Manager 28444!)."
+            }
+        }
+    }
+}
 
 $RelaySaEmail = "$RelayServiceAccountId@$TargetProjectId.iam.gserviceaccount.com"
 $InvokerSaEmail = "$InvokerServiceAccountId@$TargetProjectId.iam.gserviceaccount.com"

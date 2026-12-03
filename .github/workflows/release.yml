@@ -72,6 +72,38 @@ jobs:
             echo "Error: app/src/main/res/values/firebase_applet_config.xml is missing."
             exit 1
           fi
+          node -e '
+            const fs = require("fs");
+            const gs = JSON.parse(fs.readFileSync("app/google-services.json", "utf8"));
+            const projId = gs.project_info?.project_id || "";
+            const projNum = String(gs.project_info?.project_number || "");
+            const nestClientId = process.env.NEST_OAUTH_CLIENT_ID || "";
+            const expectedProjNum = nestClientId.split("-")[0] || "";
+            const sourceHint = process.env.GOOGLE_SERVICES_JSON_BASE64
+              ? "GitHub Secret GOOGLE_SERVICES_JSON_BASE64"
+              : "repo file app/google-services.json";
+            if (!expectedProjNum || projNum !== expectedProjNum) {
+              console.error(`Error: ${sourceHint} is for GCP project "${projId}" (#${projNum}), but NEST_OAUTH_CLIENT_ID belongs to #${expectedProjNum}.`);
+              console.error("Fix: Run .\\scripts\\setup-gcp.ps1 and .\\scripts\\setup-github-secrets.ps1, then rebuild.");
+              process.exit(1);
+            }
+            const oauthClients = gs.client?.[0]?.oauth_client || [];
+            const hasWebClient = oauthClients.some(c => c.client_type === 3 && c.client_id);
+            if (!hasWebClient) {
+              console.error(`Error: ${sourceHint} is missing default_web_client_id (client_type=3). Enable Google Sign-In in Firebase Console and re-run .\\scripts\\setup-gcp.ps1 + .\\scripts\\setup-github-secrets.ps1.`);
+              process.exit(1);
+            }
+            const hasMatchingAndroid = oauthClients.some(c => c.client_type === 1 && c.client_id === nestClientId);
+            if (!hasMatchingAndroid) {
+              console.warn(`Warning: ${sourceHint} does not list Android client_id=${nestClientId} under oauth_client (client_type=1). Found: ${oauthClients.filter(c => c.client_type === 1).map(c => c.client_id).join(", ")}`);
+            }
+            const xmlPath = "app/src/main/res/values/firebase_applet_config.xml";
+            const xml = fs.readFileSync(xmlPath, "utf8");
+            if (projId !== "gen-lang-client-0924208083" && xml.includes("ai-studio-android-nestinst-")) {
+              console.log("Updating firebase_applet_config.xml to (default) for project " + projId);
+              fs.writeFileSync(xmlPath, "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?>\n<resources>\n    <string name=\"firestore_database_id\" translatable=\"false\">(default)</string>\n</resources>\n");
+            }
+          '
 
       - name: Generate .env from GitHub Secrets
         env:

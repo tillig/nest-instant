@@ -1037,7 +1037,7 @@ if ($shaConflictEncountered) {
 if (-not [string]::IsNullOrWhiteSpace($envOAuthClientId) -and -not [string]::IsNullOrWhiteSpace($primaryAndroidClientId) -and $envOAuthClientId -ne $primaryAndroidClientId) {
     $manualItems += "Local .env NEST_OAUTH_CLIENT_ID ('$envOAuthClientId') differs from google-services.json ('$primaryAndroidClientId'). Update .env and run .\scripts\setup-github-secrets.ps1."
 } else {
-    $manualItems += "Run .\scripts\setup-github-secrets.ps1 if needed so GitHub Secret NEST_OAUTH_CLIENT_ID matches '$primaryAndroidClientId'."
+    $manualItems += "Run .\scripts\setup-github-secrets.ps1 so GitHub Secrets (NEST_OAUTH_CLIENT_ID + GOOGLE_SERVICES_JSON_BASE64) stay synced with '$TargetProjectId'."
 }
 $daInfoUrl = if (-not [string]::IsNullOrWhiteSpace($SdmProjectId)) { "https://console.nest.google.com/device-access/project/$SdmProjectId/information" } else { "https://console.nest.google.com/device-access/project-list" }
 $manualItems += "Google exposes no API for these UI-only settings—confirm once: (a) Audience is 'Testing' with your Test Users (https://console.cloud.google.com/auth/audience?project=$TargetProjectId), (b) 'Enable custom URI scheme' is checked on $primaryAndroidClientId (https://console.cloud.google.com/auth/clients?project=$TargetProjectId), and (c) Device Access Console OAuth Client ID equals '$primaryAndroidClientId' ($daInfoUrl)."

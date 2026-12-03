@@ -1,5 +1,6 @@
 package com.example.data.auth
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -33,6 +34,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -127,7 +129,16 @@ open class NestOAuthManager(
         val webClientId = runCatching {
             activityContext.getString(R.string.default_web_client_id).trim()
         }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: return CredentialCheckResult.Unavailable("Firebase default_web_client_id is missing.")
+            ?: return CredentialCheckResult.Unavailable(
+                "Firebase default_web_client_id is missing from google-services.json. " +
+                    "Enable Google Sign-In in Firebase Console, re-run setup-gcp.ps1, and rebuild."
+            )
+
+        val nestClientId = getConfigStatus().clientId
+        val mismatchReason = checkProjectMismatch(webClientId = webClientId, nestClientId = nestClientId)
+        if (mismatchReason != null) {
+            return CredentialCheckResult.Unavailable(mismatchReason)
+        }
 
         val credentialManager = CredentialManager.create(activityContext)
         val nonce = generateRandomState()
@@ -193,13 +204,93 @@ open class NestOAuthManager(
             CredentialCheckResult.Cancelled
         } catch (e: NoCredentialException) {
             Log.i(TAG, "No saved Google credentials found for silent/interactive check: ${e.message}")
-            CredentialCheckResult.Unavailable(e.localizedMessage ?: "No Google account available in Credential Manager.")
+            if (!silentOnly && activityContext is Activity) {
+                signInWithFirebaseGoogleWebProvider(activityContext)
+            } else {
+                CredentialCheckResult.Unavailable(e.localizedMessage ?: "No Google account available in Credential Manager.")
+            }
         } catch (e: GetCredentialException) {
             Log.w(TAG, "Credential Manager unavailable: ${e.message}", e)
-            CredentialCheckResult.Unavailable(e.localizedMessage ?: "Credential Manager unavailable.")
+            val rawMessage = e.localizedMessage ?: e.message ?: "Credential Manager unavailable."
+            if (!silentOnly && activityContext is Activity) {
+                signInWithFirebaseGoogleWebProvider(
+                    activity = activityContext,
+                    priorError = formatDeveloperErrorHint(rawMessage, webClientId),
+                )
+            } else {
+                CredentialCheckResult.Unavailable(formatDeveloperErrorHint(rawMessage, webClientId))
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Unexpected error during Credential Manager lookup", e)
             CredentialCheckResult.Unavailable(e.localizedMessage ?: "Credential lookup failed.")
+        }
+    }
+
+    internal fun checkProjectMismatch(webClientId: String, nestClientId: String): String? {
+        val webProjectNum = webClientId.substringBefore('-', "").trim()
+        val nestProjectNum = nestClientId.substringBefore('-', "").trim()
+        val bothNumeric = webProjectNum.all { it.isDigit() } && webProjectNum.isNotEmpty() &&
+            nestProjectNum.all { it.isDigit() } && nestProjectNum.isNotEmpty()
+        if (bothNumeric && webProjectNum != nestProjectNum) {
+            return "Build config mismatch: APK google-services.json is from GCP project #$webProjectNum, " +
+                "but NEST_OAUTH_CLIENT_ID is from #$nestProjectNum. Run setup-gcp.ps1 & setup-github-secrets.ps1 and rebuild."
+        }
+        return null
+    }
+
+    private fun formatDeveloperErrorHint(rawMessage: String, webClientId: String): String {
+        val isDevError = rawMessage.contains("28444") ||
+            rawMessage.contains("Developer console", ignoreCase = true)
+        if (!isDevError) return rawMessage
+        val projNum = webClientId.substringBefore('-', "unknown")
+        return "$rawMessage (APK default_web_client_id project=#$projNum, pkg=${BuildConfig.APPLICATION_ID}). " +
+            "Verify google-services.json matches your signing keystore SHA-1 and Firebase GCP project."
+    }
+
+    private suspend fun signInWithFirebaseGoogleWebProvider(
+        activity: Activity,
+        priorError: String? = null,
+    ): CredentialCheckResult {
+        return try {
+            val provider = OAuthProvider.newBuilder("google.com").build()
+            val pending = Firebase.auth.pendingAuthResult
+            val authResult = if (pending != null) {
+                pending.await()
+            } else {
+                Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+            }
+            val email = authResult.user?.email
+                ?: authResult.additionalUserInfo?.profile?.get("email") as? String
+                ?: ""
+            val displayName = authResult.user?.displayName
+            if (email.isBlank()) {
+                CredentialCheckResult.Unavailable(
+                    priorError ?: "Google Sign-In completed without an email address."
+                )
+            } else {
+                store.saveVerifiedAccount(email = email, displayName = displayName)
+                CredentialCheckResult.Verified(
+                    account = VerifiedGoogleAccount(
+                        email = email,
+                        displayName = displayName,
+                        idToken = "",
+                    ),
+                    firebaseAuthError = null,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Firebase Google Web OAuth fallback failed", e)
+            val fallbackMsg = e.localizedMessage ?: e.message ?: "Google Sign-In failed."
+            if (fallbackMsg.contains("canceled", ignoreCase = true) ||
+                fallbackMsg.contains("cancelled", ignoreCase = true)
+            ) {
+                CredentialCheckResult.Cancelled
+            } else {
+                val combined = if (priorError != null) "$priorError | Web fallback: $fallbackMsg" else fallbackMsg
+                CredentialCheckResult.Unavailable(combined)
+            }
         }
     }
 

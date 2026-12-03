@@ -2389,6 +2389,58 @@ class ExampleRobolectricTest {
         }
     }
 
+    @Test
+    fun `checkProjectMismatch flags cross-project client IDs and allows matching project numbers`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = NestOAuthManager(TokenAndPrefsStore(context), NetworkModule.oAuthApi)
+
+        val mismatch = manager.checkProjectMismatch(
+            webClientId = "213901028365-abc.apps.googleusercontent.com",
+            nestClientId = "815264745616-xyz.apps.googleusercontent.com",
+        )
+        assertTrue(mismatch?.contains("#213901028365") == true)
+        assertTrue(mismatch?.contains("#815264745616") == true)
+
+        assertNull(
+            manager.checkProjectMismatch(
+                webClientId = "815264745616-web.apps.googleusercontent.com",
+                nestClientId = "815264745616-android.apps.googleusercontent.com",
+            )
+        )
+        assertNull(
+            manager.checkProjectMismatch(
+                webClientId = "test-web-client",
+                nestClientId = "815264745616-android.apps.googleusercontent.com",
+            )
+        )
+    }
+
+    @Test
+    fun `identifyAndSignInGoogleAccount short-circuits on google-services and NEST_OAUTH_CLIENT_ID project mismatch`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefsStore = TokenAndPrefsStore(context)
+        val webClientId = context.getString(R.string.default_web_client_id).trim()
+        val webProjectNum = webClientId.substringBefore('-', "")
+        val mismatchedProjectNum = if (webProjectNum == "999999999999") "888888888888" else "999999999999"
+
+        val manager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+            override fun getConfigStatus(): SdmConfigStatus = SdmConfigStatus(
+                projectId = "d33821f6-5509-48c3-9a7c-2f9ce03fb2f2",
+                clientId = "$mismatchedProjectNum-test.apps.googleusercontent.com",
+                hasClientSecret = false,
+            )
+        }
+
+        val result = manager.identifyAndSignInGoogleAccount(
+            activityContext = context,
+            silentOnly = false,
+        )
+        assertTrue(result is com.example.data.auth.CredentialCheckResult.Unavailable)
+        val reason = (result as com.example.data.auth.CredentialCheckResult.Unavailable).reason
+        assertTrue("Expected #$webProjectNum in '$reason'", reason.contains("#$webProjectNum"))
+        assertTrue("Expected #$mismatchedProjectNum in '$reason'", reason.contains("#$mismatchedProjectNum"))
+    }
+
     private class FakeSdmApiService : SdmApiService {
         override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse =
             SdmDevicesResponse()

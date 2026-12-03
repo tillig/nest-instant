@@ -27,6 +27,7 @@ param(
     [string]$KeystorePassword = "",
     [string]$KeyPassword = "",
     [switch]$IncludeGoogleServicesBase64,
+    [switch]$SkipGoogleServicesBase64,
     [switch]$NonInteractive
 )
 
@@ -335,11 +336,27 @@ if (-not [string]::IsNullOrWhiteSpace($KeyPassword)) {
     Write-Ok "Keeping existing KEY_PASSWORD"
 }
 
-if ($IncludeGoogleServicesBase64) {
-    $gsPath = Join-PathParts -Base $RepoRoot -Parts @("app", "google-services.json")
-    if (-not (Test-Path $gsPath)) {
-        throw "Cannot set GOOGLE_SERVICES_JSON_BASE64 because $gsPath does not exist."
+$gsPath = Join-PathParts -Base $RepoRoot -Parts @("app", "google-services.json")
+$shouldUploadGs = $false
+if (-not $SkipGoogleServicesBase64 -and (Test-Path $gsPath)) {
+    $gsObjCheck = (Get-Content -Path $gsPath -Raw -Encoding UTF8) | ConvertFrom-Json
+    $gsProjIdCheck = [string](Get-Prop (Get-Prop $gsObjCheck "project_info") "project_id" "")
+    $gsProjNumCheck = [string](Get-Prop (Get-Prop $gsObjCheck "project_info") "project_number" "")
+    $gsClients = @(Get-Prop (@(Get-Prop $gsObjCheck "client" @()) | Select-Object -First 1) "oauth_client" @())
+    $gsHasWeb = @($gsClients | Where-Object { (Get-Prop $_ "client_type" 0) -eq 3 }).Count -gt 0
+    if ($IncludeGoogleServicesBase64 -or ($gsProjIdCheck -and $gsProjIdCheck -ne "gen-lang-client-0924208083") -or ("GOOGLE_SERVICES_JSON_BASE64" -in $existingSecretNames)) {
+        if ($gsProjIdCheck -eq "gen-lang-client-0924208083") {
+            Write-Warn "Skipping GOOGLE_SERVICES_JSON_BASE64 upload because app/google-services.json still points to '$gsProjIdCheck'. Run .\scripts\setup-gcp.ps1 first!"
+        } elseif (-not $gsHasWeb) {
+            Write-Warn "Skipping GOOGLE_SERVICES_JSON_BASE64 upload because app/google-services.json lacks client_type=3 (default_web_client_id). Enable Google Sign-In in Firebase Auth Console and re-run .\scripts\setup-gcp.ps1."
+        } elseif ($OAuthClientId -and ($OAuthClientId -split '-')[0] -ne $gsProjNumCheck) {
+            Write-Warn "Skipping GOOGLE_SERVICES_JSON_BASE64 upload because google-services.json project_number ($gsProjNumCheck) != NEST_OAUTH_CLIENT_ID prefix ($($OAuthClientId -split '-')[0])."
+        } else {
+            $shouldUploadGs = $true
+        }
     }
+}
+if ($shouldUploadGs) {
     $gsB64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($gsPath))
     Set-GitHubSecretValue -RepoName $Repo -SecretName "GOOGLE_SERVICES_JSON_BASE64" -SecretValue $gsB64
 }
