@@ -61,7 +61,6 @@ fun ConnectScreen(
     verifiedAccountEmail: String?,
     authError: String?,
     onConnectClick: () -> Unit,
-    onBrowserDirectClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -255,28 +254,10 @@ fun ConnectScreen(
                         text = if (verifiedAccountEmail != null) {
                             "Authorize Nest Cameras"
                         } else {
-                            "Sign in with Google & Connect"
+                            "Sign in with Google"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-
-            if (configStatus.isReadyForOAuth &&
-                authStatus != AuthStatus.EXCHANGING_CODE &&
-                !isCheckingCredential
-            ) {
-                androidx.compose.material3.TextButton(
-                    onClick = onBrowserDirectClick,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .testTag("connect_browser_direct_button"),
-                ) {
-                    Text(
-                        text = "Use browser sign-in directly",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

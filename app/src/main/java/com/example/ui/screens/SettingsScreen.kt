@@ -78,7 +78,6 @@ fun SettingsScreen(
     onRtspBufferChanged: (Int) -> Unit,
     onShowStreamingDiagnosticsChanged: (Boolean) -> Unit,
     onDoorbellAlertsEnabledChanged: (Boolean) -> Unit = {},
-    onLinkPushAccount: () -> Unit = {},
     onSignOut: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -256,7 +255,7 @@ fun SettingsScreen(
                         )
 
                         val pushRegistrationStatus = when {
-                            !uiState.isPushAccountLinked -> "Google Sign-In required"
+                            !uiState.isPushAccountLinked -> "Log out & sign back in to finish linking"
                             !uiState.pushSyncError.isNullOrBlank() -> "Sync failed"
                             uiState.isPushSynced -> {
                                 val count = uiState.syncedPushCameraCount
@@ -334,27 +333,6 @@ fun SettingsScreen(
                             onCheckedChange = onDoorbellAlertsEnabledChanged,
                             testTag = "switch_doorbell_alerts",
                         )
-
-                        if (!uiState.isPushAccountLinked && uiState.preferences.doorbellAlertsEnabled) {
-                            OutlinedButton(
-                                onClick = onLinkPushAccount,
-                                enabled = !uiState.isLinkingPushAccount,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("link_push_account_button"),
-                            ) {
-                                Text(
-                                    text = if (uiState.isLinkingPushAccount) {
-                                        "Connecting Google Account…"
-                                    } else {
-                                        "Sign in with Google for Push Alerts"
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
 
                         val pushError = uiState.pushSyncError
                         if (!pushError.isNullOrBlank()) {

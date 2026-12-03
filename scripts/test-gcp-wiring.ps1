@@ -232,6 +232,9 @@ if (Get-Command gh -ErrorAction SilentlyContinue) {
         } else {
             Write-FailItem "Missing GitHub repository secret(s): $($missingSecrets -join ', '). Run .\scripts\setup-github-secrets.ps1."
         }
+        if ("GOOGLE_SERVICES_JSON_BASE64" -in $ghNames) {
+            Write-WarnItem "GitHub secret GOOGLE_SERVICES_JSON_BASE64 is set; CI overwrites app/google-services.json with it. If it still holds gen-lang-client-0924208083, run .\scripts\setup-github-secrets.ps1 -IncludeGoogleServicesBase64 (or delete that secret)."
+        }
     }
 }
 

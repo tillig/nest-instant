@@ -2115,9 +2115,9 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `settingsScreen shows push sign-in button when unlinked and hides it once linked`() {
+    fun `settingsScreen shows push registration status without separate push sign-in button`() {
         var linkedState by mutableStateOf(false)
-        var linkClicks = 0
+        var syncedState by mutableStateOf(false)
         var toggledAlerts: Boolean? = null
 
         composeRule.setContent {
@@ -2130,13 +2130,14 @@ class ExampleRobolectricTest {
                             hasClientSecret = false,
                         ),
                         isPushAccountLinked = linkedState,
+                        isPushSynced = syncedState,
+                        syncedPushCameraCount = 2,
                     ),
                     onPreferWebRtcChanged = {},
                     onMuteOnStartChanged = {},
                     onRtspBufferChanged = {},
                     onShowStreamingDiagnosticsChanged = {},
                     onDoorbellAlertsEnabledChanged = { toggledAlerts = it },
-                    onLinkPushAccount = { linkClicks++ },
                     onSignOut = {},
                     onBack = {},
                 )
@@ -2146,14 +2147,14 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("pubsub_subscription_input").assertDoesNotExist()
         composeRule.onNodeWithTag("test_pubsub_button").assertDoesNotExist()
         composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("link_push_account_button").assertDoesNotExist()
         composeRule.onNodeWithTag("push_registration_status").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Google Sign-In required").assertIsDisplayed()
-        composeRule.onNodeWithTag("link_push_account_button").performScrollTo().assertIsDisplayed().performClick()
-        assertEquals(1, linkClicks)
+        composeRule.onNodeWithText("Log out & sign back in to finish linking").assertIsDisplayed()
 
         linkedState = true
+        syncedState = true
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("link_push_account_button").assertDoesNotExist()
+        composeRule.onNodeWithText("Synced (2 cameras)").assertIsDisplayed()
         composeRule.onNodeWithTag("switch_doorbell_alerts").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(false, toggledAlerts)
     }
@@ -2311,7 +2312,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `viewModel surfaces Firebase Auth and Credential Manager failures into pushSyncError during connect`() = runTest {
+    fun `viewModel enforces single unified Google and Firebase sign-in during launchNestConnect`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
             .allowMainThreadQueries()
@@ -2363,9 +2364,10 @@ class ExampleRobolectricTest {
                 pushRegistrar = unlinkedRegistrar,
             )
 
-            vm.linkGoogleAccountForPush(context)
+            vm.launchNestConnect(context)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            assertEquals("No Google credential on device.", vm.uiState.value.pushSyncError)
+            assertEquals("No Google credential on device.", vm.uiState.value.authError)
+            assertFalse(vm.uiState.value.isCheckingCredential)
 
             nextCredResult = com.example.data.auth.CredentialCheckResult.Verified(
                 account = com.example.data.model.VerifiedGoogleAccount(
@@ -2375,10 +2377,11 @@ class ExampleRobolectricTest {
                 ),
                 firebaseAuthError = "Firebase Auth SHA-1 mismatch",
             )
-            vm.linkGoogleAccountForPush(context)
+            vm.launchNestConnect(context)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             assertEquals("resident@example.com", vm.uiState.value.verifiedAccountEmail)
-            assertEquals("Firebase Auth SHA-1 mismatch", vm.uiState.value.pushSyncError)
+            assertEquals("Firebase Auth SHA-1 mismatch", vm.uiState.value.authError)
+            assertFalse(vm.uiState.value.isCheckingCredential)
         } finally {
             rtspManager.release()
             webRtcEngine.closeAllSessions()

@@ -65,7 +65,6 @@ data class NestInstantUiState(
     val tokenExpiresAtEpochMs: Long? = null,
     val instantDoorbellPendingCameraId: String? = null,
     val isPushAccountLinked: Boolean = false,
-    val isLinkingPushAccount: Boolean = false,
     val isPushSynced: Boolean = false,
     val syncedPushCameraCount: Int = 0,
     val pushSyncError: String? = null,
@@ -120,6 +119,7 @@ class NestInstantViewModel(
 
     private var pushSyncJob: Job? = null
     private var autoConnectAttempted = false
+    private var silentPushRestoreAttempted = false
 
     @Volatile
     private var isAppInForeground = true
@@ -282,36 +282,43 @@ class NestInstantViewModel(
         teardownAllStreamsForSleep()
     }
 
-    fun attemptSilentCredentialCheck(activityContext: Context) {
+    fun restoreSilentGoogleSession(activityContext: Context) {
         val state = _uiState.value
-        if (state.authStatus != AuthStatus.SIGNED_OUT ||
-            !state.configStatus.isReadyForOAuth ||
-            state.verifiedAccountEmail != null
+        if (state.authStatus != AuthStatus.SIGNED_IN ||
+            pushRegistrar.isPushSignedIn() ||
+            silentPushRestoreAttempted
         ) {
             return
         }
+        silentPushRestoreAttempted = true
         viewModelScope.launch {
-            val result = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = true)
-            if (result is CredentialCheckResult.Verified) {
-                _uiState.update {
-                    it.copy(
-                        verifiedAccountEmail = result.account.email,
-                        pushSyncError = result.firebaseAuthError ?: it.pushSyncError,
-                    )
-                }
-                oAuthManager.launchNestPartnerAuth(activityContext, loginHint = result.account.email)
-                    .onFailure { err ->
-                        _uiState.update {
-                            it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
-                        }
+            when (val res = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = true)) {
+                is CredentialCheckResult.Verified -> {
+                    _uiState.update {
+                        it.copy(
+                            verifiedAccountEmail = res.account.email,
+                            pushSyncError = res.firebaseAuthError,
+                        )
                     }
+                    if (res.firebaseAuthError == null) {
+                        syncPushRegistrationIfReady()
+                    }
+                }
+                CredentialCheckResult.Cancelled -> Unit
+                is CredentialCheckResult.Unavailable -> {
+                    _uiState.update {
+                        it.copy(
+                            pushSyncError = "Sign out and sign back in once to complete doorbell push setup.",
+                        )
+                    }
+                }
             }
         }
     }
 
     fun launchNestConnect(activityContext: Context) {
         viewModelScope.launch {
-            _uiState.update { it.copy(authError = null, isCheckingCredential = true) }
+            _uiState.update { it.copy(authError = null, pushSyncError = null, isCheckingCredential = true) }
             val existingEmail = _uiState.value.verifiedAccountEmail
             val needsFirebaseAuth = !pushRegistrar.isPushSignedIn()
             val loginHint = if (!existingEmail.isNullOrBlank() && !needsFirebaseAuth) {
@@ -319,10 +326,20 @@ class NestInstantViewModel(
             } else {
                 when (val cred = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = false)) {
                     is CredentialCheckResult.Verified -> {
+                        if (cred.firebaseAuthError != null) {
+                            _uiState.update {
+                                it.copy(
+                                    isCheckingCredential = false,
+                                    verifiedAccountEmail = cred.account.email,
+                                    authError = cred.firebaseAuthError,
+                                )
+                            }
+                            return@launch
+                        }
                         _uiState.update {
                             it.copy(
                                 verifiedAccountEmail = cred.account.email,
-                                pushSyncError = cred.firebaseAuthError,
+                                pushSyncError = null,
                             )
                         }
                         cred.account.email
@@ -332,18 +349,13 @@ class NestInstantViewModel(
                         return@launch
                     }
                     is CredentialCheckResult.Unavailable -> {
-                        // Gracefully fall back to direct Chrome Custom Tabs OAuth2 PKCE,
-                        // while surfacing why Google/Firebase push sign-in stayed unlinked.
-                        _uiState.update { state ->
-                            state.copy(
-                                pushSyncError = if (pushRegistrar.isPushSignedIn()) {
-                                    state.pushSyncError
-                                } else {
-                                    cred.reason
-                                }
+                        _uiState.update {
+                            it.copy(
+                                isCheckingCredential = false,
+                                authError = cred.reason,
                             )
                         }
-                        existingEmail
+                        return@launch
                     }
                 }
             }
@@ -352,48 +364,6 @@ class NestInstantViewModel(
             oAuthManager.launchNestPartnerAuth(activityContext, loginHint = loginHint).onFailure { err ->
                 _uiState.update {
                     it.copy(authError = err.localizedMessage ?: "Failed to open Google Nest sign-in.")
-                }
-            }
-        }
-    }
-
-    fun linkGoogleAccountForPush(activityContext: Context) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLinkingPushAccount = true, pushSyncError = null) }
-            when (val res = oAuthManager.identifyAndSignInGoogleAccount(activityContext, silentOnly = false)) {
-                is CredentialCheckResult.Verified -> {
-                    _uiState.update {
-                        it.copy(
-                            isLinkingPushAccount = false,
-                            verifiedAccountEmail = res.account.email,
-                            pushSyncError = res.firebaseAuthError,
-                        )
-                    }
-                    if (res.firebaseAuthError == null) {
-                        syncPushRegistrationIfReady()
-                    }
-                }
-                CredentialCheckResult.Cancelled -> {
-                    _uiState.update { it.copy(isLinkingPushAccount = false) }
-                }
-                is CredentialCheckResult.Unavailable -> {
-                    _uiState.update {
-                        it.copy(
-                            isLinkingPushAccount = false,
-                            pushSyncError = res.reason,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun launchBrowserDirectConnect(context: Context) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(authError = null) }
-            oAuthManager.launchNestPartnerAuth(context, loginHint = null).onFailure { err ->
-                _uiState.update {
-                    it.copy(authError = err.localizedMessage ?: "Failed to open browser authorization.")
                 }
             }
         }
@@ -1297,6 +1267,7 @@ class NestInstantViewModel(
                 cameraRepository.clearAllLocalData()
             }
             autoConnectAttempted = false
+            silentPushRestoreAttempted = false
             _uiState.update {
                 it.copy(
                     authStatus = AuthStatus.SIGNED_OUT,

@@ -70,8 +70,7 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     isInPictureInPictureMode = inPipMode,
                     onConnectClick = { viewModel.launchNestConnect(this) },
-                    onBrowserDirectClick = { viewModel.launchBrowserDirectConnect(this) },
-                    onLinkPushAccount = { viewModel.linkGoogleAccountForPush(this) },
+                    onRestoreSilentGoogleSession = { viewModel.restoreSilentGoogleSession(this) },
                     onSignOut = { viewModel.signOut(this) },
                     onEnterPip = { enterVideoPipMode() },
                 )
@@ -137,8 +136,7 @@ private fun NestInstantRoot(
     viewModel: NestInstantViewModel,
     isInPictureInPictureMode: Boolean,
     onConnectClick: () -> Unit,
-    onBrowserDirectClick: () -> Unit,
-    onLinkPushAccount: () -> Unit,
+    onRestoreSilentGoogleSession: () -> Unit,
     onSignOut: () -> Unit,
     onEnterPip: () -> Unit,
 ) {
@@ -166,11 +164,16 @@ private fun NestInstantRoot(
                 verifiedAccountEmail = uiState.verifiedAccountEmail,
                 authError = uiState.authError,
                 onConnectClick = onConnectClick,
-                onBrowserDirectClick = onBrowserDirectClick,
             )
         }
 
         AuthStatus.SIGNED_IN -> {
+            LaunchedEffect(uiState.isPushAccountLinked) {
+                if (!uiState.isPushAccountLinked) {
+                    onRestoreSilentGoogleSession()
+                }
+            }
+
             LaunchedEffect(uiState.instantDoorbellPendingCameraId) {
                 val targetId = uiState.instantDoorbellPendingCameraId
                 if (targetId != null) {
@@ -237,7 +240,6 @@ private fun NestInstantRoot(
                         onRtspBufferChanged = viewModel::updateRtspBufferMs,
                         onShowStreamingDiagnosticsChanged = viewModel::updateShowStreamingDiagnostics,
                         onDoorbellAlertsEnabledChanged = viewModel::updateDoorbellAlertsEnabled,
-                        onLinkPushAccount = onLinkPushAccount,
                         onSignOut = onSignOut,
                         onBack = { navController.popBackStack() },
                     )
