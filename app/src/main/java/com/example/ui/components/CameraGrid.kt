@@ -654,14 +654,15 @@ private fun ProtocolLatencyBadge(
             Box(
                 modifier = Modifier
                     .size(8.dp)
-                    .background(LiveIndicatorRed, CircleShape),
+                    .background(LiveIndicatorGreen, CircleShape),
             )
         }
     }
 }
 
-// The conventional red "recording" dot; it means live everywhere, so it is not a theme color.
-private val LiveIndicatorRed = Color(0xFFE53935)
+// Green means the stream is working. It is a status signal, not decoration, so it does not
+// follow the theme; red is reserved for stopped or failed.
+internal val LiveIndicatorGreen = Color(0xFF34A853)
 
 @Composable
 private fun OfflineBadgePill(cameraId: String) {

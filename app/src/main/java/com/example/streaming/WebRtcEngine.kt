@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import com.example.diagnostics.DiagnosticLog
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -206,6 +207,7 @@ class WebRtcEngine(private val appContext: Context) {
 
                     override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                         if (session.closed || sessions[cameraId] !== session) return
+                        DiagnosticLog.log("WebRTC", "$cameraId ICE $state")
                         when (state) {
                             PeerConnection.IceConnectionState.CONNECTED,
                             PeerConnection.IceConnectionState.COMPLETED -> onIceConnected(token)
@@ -354,9 +356,14 @@ class WebRtcEngine(private val appContext: Context) {
             }
 
             // Fast-path ICE gathering cap (650ms) so Nest SDM starts immediately without waiting for slow STUN timeouts
-            withTimeoutOrNull(650L) {
+            val gathered = withTimeoutOrNull(650L) {
                 iceGatheringComplete.await()
-            }
+            } != null
+            val candidates = pc.localDescription?.description?.lineSequence()?.count { it.startsWith("a=candidate") } ?: 0
+            DiagnosticLog.log(
+                "WebRTC",
+                "$cameraId offer has $candidates candidate(s)${if (gathered) "" else "; gathering cut off at 650 ms"}",
+            )
 
             val finalOfferSdp = pc.localDescription?.description ?: offer.description
             return WebRtcOfferSession(sessionToken = token, offerSdp = finalOfferSdp)

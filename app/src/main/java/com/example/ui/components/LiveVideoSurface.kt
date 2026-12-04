@@ -91,7 +91,11 @@ fun LiveVideoSurface(
     onCanPanChanged: (Boolean) -> Unit = {},
     snapshot: ImageBitmap? = null,
     onSnapshotCaptured: (ByteArray) -> Unit = {},
+    darkBackdrop: Boolean = false,
 ) {
+    // Full screen shows video on plain black, so text there is white rather than a theme color.
+    val primaryText = if (darkBackdrop) Color.White else MaterialTheme.colorScheme.onSurface
+    val secondaryText = if (darkBackdrop) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
     val isThisCameraNegotiating = streamState is StreamState.Negotiating && streamState.cameraId == camera.id
     val isThisCameraLive = streamState is StreamState.Live && streamState.cameraId == camera.id
     val isThisCameraError = streamState is StreamState.Error && streamState.cameraId == camera.id
@@ -103,11 +107,15 @@ fun LiveVideoSurface(
     }
 
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        modifier = modifier.background(
+            if (darkBackdrop) Color.Black else MaterialTheme.colorScheme.surfaceContainerHighest,
+        ),
         contentAlignment = Alignment.Center,
     ) {
         // Stays underneath live video until the first frame paints over it.
-        StandbyBackdrop(snapshot = snapshot)
+        if (!darkBackdrop) {
+            StandbyBackdrop(snapshot = snapshot)
+        }
         when {
             isThisCameraLive -> {
                 key(camera.id) {
@@ -134,12 +142,12 @@ fun LiveVideoSurface(
 
                 // Connecting shimmer until first video frame lands
                 if (streamState.firstFrameMs == null) {
-                    ConnectingOverlay(label = "Starting video…", overSnapshot = snapshot != null)
+                    ConnectingOverlay(label = "Starting video…", onDark = darkBackdrop || snapshot != null)
                 }
             }
 
             isThisCameraNegotiating -> {
-                ConnectingOverlay(label = "Connecting…", overSnapshot = snapshot != null)
+                ConnectingOverlay(label = "Connecting…", onDark = darkBackdrop || snapshot != null)
             }
 
             isThisCameraError -> {
@@ -158,7 +166,7 @@ fun LiveVideoSurface(
                     Text(
                         text = streamState.message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = primaryText,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -175,7 +183,13 @@ fun LiveVideoSurface(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f))
+                        .background(
+                            if (darkBackdrop) {
+                                Color.Black
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+                            },
+                        )
                         .padding(16.dp)
                         .testTag("offline_overlay_${camera.id}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -191,12 +205,12 @@ fun LiveVideoSurface(
                     Text(
                         text = "Offline",
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = primaryText,
                     )
                     Text(
                         text = "Camera unreachable. Pull to refresh.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = secondaryText,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -210,13 +224,13 @@ fun LiveVideoSurface(
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = secondaryText,
                         modifier = Modifier.size(40.dp),
                     )
                     Text(
                         text = "Tap to stream live",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = secondaryText,
                     )
                 }
             }
@@ -255,16 +269,16 @@ private fun StandbyBackdrop(snapshot: ImageBitmap?) {
 }
 
 @Composable
-private fun ConnectingOverlay(label: String, overSnapshot: Boolean) {
-    // Over a photo, theme colors can vanish, so use white like the system's own video overlays.
-    val contentColor = if (overSnapshot) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+private fun ConnectingOverlay(label: String, onDark: Boolean) {
+    // Over a photo or black, theme colors can vanish, so use white like the system's video overlays.
+    val contentColor = if (onDark) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         CircularProgressIndicator(
             modifier = Modifier.size(32.dp),
-            color = if (overSnapshot) Color.White else MaterialTheme.colorScheme.primary,
+            color = if (onDark) Color.White else MaterialTheme.colorScheme.primary,
             strokeWidth = 3.dp,
         )
         Spacer(modifier = Modifier.height(8.dp))

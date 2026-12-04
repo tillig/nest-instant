@@ -67,6 +67,7 @@ import com.example.data.model.NestCamera
 import com.example.data.model.StreamProtocol
 import com.example.data.model.StreamState
 import com.example.streaming.WebRtcEngine
+import com.example.ui.components.LiveIndicatorGreen
 import com.example.ui.components.LiveVideoSurface
 import com.example.ui.viewmodel.NestInstantUiState
 
@@ -137,7 +138,9 @@ fun LiveFocusScreen(
                 onCanPanChanged = { canPanVideo = it },
                 onFirstWebRtcFrame = onFirstWebRtcFrame,
                 onRetryStream = { onReconnectCamera(activeCamera) },
-                snapshot = uiState.snapshots[activeCamera.id],
+                // Full screen stays black: a portrait phone letterboxes the video, and a photo
+                // behind it reads as more video above and below the real picture.
+                darkBackdrop = true,
                 onSnapshotCaptured = { onSnapshotCaptured(activeCamera.id, it) },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -218,7 +221,7 @@ fun LiveFocusScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(8.dp)
-                                            .background(Color(0xFFE53935), CircleShape),
+                                            .background(LiveIndicatorGreen, CircleShape),
                                     )
                                     val pillText = if (uiState.preferences.showStreamingDiagnostics) {
                                         val ttff = live.firstFrameMs?.let { "${it}ms" } ?: "${live.signalingMs}ms"
