@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.data.auth.NestOAuthManager
 import com.example.data.local.CameraSnapshotStore
+import com.example.diagnostics.DiagnosticLog
 import com.example.data.local.NestInstantDatabase
 import com.example.data.local.TokenAndPrefsStore
 import com.example.data.remote.NetworkModule
@@ -31,6 +32,8 @@ class NestInstantApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLog.initialize(this)
+        DiagnosticLog.log("App", "Process started")
         if (FirebaseApp.getApps(this).isEmpty()) {
             runCatching { FirebaseApp.initializeApp(this) }
         }

@@ -62,7 +62,7 @@ Rerun either script at any time. Each reports every resource as created, updated
 
 `./scripts/Test-NestInstant.ps1` validates without changing anything. `-Check Push` shows whether any phone is registered, whether the relay can reach Firestore, and what the relay logged for recent rings. `-SendTestChime` sends a real notification to registered phones.
 
-On the phone, `adb logcat -s NestFcmService` logs why each push was ignored. Settings in the app shows whether the phone is registered for alerts.
+On the phone, Settings > Share diagnostic log sends a timestamped log of camera startup steps, doorbell pushes, and why any push was ignored, without tokens. The same lines appear in `adb logcat` under `NestInstant/*` tags. Settings shows a message under Doorbell notifications if the phone could not register for alerts.
 
 ## Building and Testing
 

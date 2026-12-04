@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.diagnostics.DiagnosticLog
 import com.example.notifications.DoorbellNotificationHelper
 import com.example.ui.viewmodel.NestInstantUiState
 
@@ -129,49 +131,6 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 24.dp),
             ) {
-                SectionHeader("Streaming")
-                SwitchItem(
-                    title = "Prefer WebRTC over RTSP",
-                    subtitle = "Starts video faster on cameras that support both.",
-                    checked = uiState.preferences.preferWebRtc,
-                    onCheckedChange = onPreferWebRtcChanged,
-                    testTag = "switch_prefer_webrtc",
-                )
-                SwitchItem(
-                    title = "Mute audio on start",
-                    subtitle = "Avoids feedback when you quickly check the front door.",
-                    checked = uiState.preferences.muteOnStart,
-                    onCheckedChange = onMuteOnStartChanged,
-                    testTag = "switch_mute_on_start",
-                )
-                Text(
-                    text = "RTSP playback buffer",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
-                )
-                Column(modifier = Modifier.selectableGroup()) {
-                    listOf(
-                        Triple(100, "100 ms", "Lowest latency on strong Wi-Fi"),
-                        Triple(150, "150 ms", "Balanced"),
-                        Triple(400, "400 ms", "Smoother on weaker connections"),
-                    ).forEach { (ms, label, subtitle) ->
-                        val selected = uiState.preferences.rtspBufferMs == ms
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            supportingContent = { Text(subtitle) },
-                            leadingContent = { RadioButton(selected = selected, onClick = null) },
-                            modifier = Modifier
-                                .selectable(
-                                    selected = selected,
-                                    onClick = { onRtspBufferChanged(ms) },
-                                    role = Role.RadioButton,
-                                )
-                                .testTag("rtsp_buffer_$ms"),
-                        )
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 SectionHeader("Doorbell notifications")
                 SwitchItem(
                     title = "Doorbell ring alerts",
@@ -179,21 +138,6 @@ fun SettingsScreen(
                     checked = uiState.preferences.doorbellAlertsEnabled,
                     onCheckedChange = onDoorbellAlertsEnabledChanged,
                     testTag = "switch_doorbell_alerts",
-                )
-                val pushRegistrationStatus = when {
-                    !uiState.isPushAccountLinked -> "Pending sign-in"
-                    !uiState.pushSyncError.isNullOrBlank() -> "Sync failed"
-                    uiState.isPushSynced -> {
-                        val count = uiState.syncedPushCameraCount
-                        val noun = if (count == 1) "camera" else "cameras"
-                        "Synced ($count $noun)"
-                    }
-                    else -> "Syncing…"
-                }
-                ListItem(
-                    headlineContent = { Text("Alert registration") },
-                    supportingContent = { Text(pushRegistrationStatus) },
-                    modifier = Modifier.testTag("push_registration_status"),
                 )
                 val pushError = uiState.pushSyncError
                 if (!pushError.isNullOrBlank()) {
@@ -247,6 +191,49 @@ fun SettingsScreen(
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                SectionHeader("Streaming")
+                SwitchItem(
+                    title = "Prefer WebRTC over RTSP",
+                    subtitle = "Starts video faster on cameras that support both.",
+                    checked = uiState.preferences.preferWebRtc,
+                    onCheckedChange = onPreferWebRtcChanged,
+                    testTag = "switch_prefer_webrtc",
+                )
+                SwitchItem(
+                    title = "Mute audio on start",
+                    subtitle = "Avoids feedback when you quickly check the front door.",
+                    checked = uiState.preferences.muteOnStart,
+                    onCheckedChange = onMuteOnStartChanged,
+                    testTag = "switch_mute_on_start",
+                )
+                Text(
+                    text = "RTSP playback buffer",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                )
+                Column(modifier = Modifier.selectableGroup()) {
+                    listOf(
+                        Triple(100, "100 ms", "Lowest latency on strong Wi-Fi"),
+                        Triple(150, "150 ms", "Balanced"),
+                        Triple(400, "400 ms", "Smoother on weaker connections"),
+                    ).forEach { (ms, label, subtitle) ->
+                        val selected = uiState.preferences.rtspBufferMs == ms
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            supportingContent = { Text(subtitle) },
+                            leadingContent = { RadioButton(selected = selected, onClick = null) },
+                            modifier = Modifier
+                                .selectable(
+                                    selected = selected,
+                                    onClick = { onRtspBufferChanged(ms) },
+                                    role = Role.RadioButton,
+                                )
+                                .testTag("rtsp_buffer_$ms"),
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 SectionHeader("Advanced")
                 SwitchItem(
                     title = "Show streaming diagnostics",
@@ -254,6 +241,18 @@ fun SettingsScreen(
                     checked = uiState.preferences.showStreamingDiagnostics,
                     onCheckedChange = onShowStreamingDiagnosticsChanged,
                     testTag = "switch_streaming_diagnostics",
+                )
+                // Temporary troubleshooting aid; see DiagnosticLog.
+                ListItem(
+                    headlineContent = { Text("Share diagnostic log") },
+                    supportingContent = { Text("Send a log of camera startup and alert timing for troubleshooting.") },
+                    modifier = Modifier
+                        .clickable {
+                            DiagnosticLog.createShareIntent(context)?.let { intent ->
+                                runCatching { context.startActivity(intent) }
+                            }
+                        }
+                        .testTag("share_diagnostic_log"),
                 )
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))

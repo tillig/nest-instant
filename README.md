@@ -82,7 +82,7 @@ Tap the **gear icon** in the top-right corner of the dashboard to open **Setting
 - **RTSP playback buffer**: Choose between `100 ms` (lowest latency), `150 ms` (balanced), or `400 ms` (extra stability on weaker Wi-Fi) for legacy RTSP cameras.
 - **Doorbell Notifications**:
   - Tap **Allow notifications** (Android 13+) or **Notification Settings** to open Android's notification channel controls (`Doorbell Rings`) and customize sound, vibration, or lock-screen behavior.
-  - Toggle **Doorbell ring alerts** to enable or pause instant background doorbell push notifications on this phone. The section shows whether this phone is registered for alerts and, if not, why.
+  - Toggle **Doorbell ring alerts** to enable or pause instant background doorbell push notifications on this phone. If the phone cannot register for alerts, the section says why.
 - **Show streaming diagnostics**: Displays protocol tags (`WebRTC` / `RTSP`) and handshake/first-frame latency metrics on camera cards.
 
 ---

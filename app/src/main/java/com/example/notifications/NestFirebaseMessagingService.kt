@@ -1,9 +1,9 @@
 package com.example.notifications
 
 import android.graphics.Bitmap
-import android.util.Log
 import com.example.NestInstantApp
 import com.example.data.model.StreamProtocol
+import com.example.diagnostics.DiagnosticLog
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.flow.first
@@ -31,7 +31,7 @@ class NestFirebaseMessagingService : FirebaseMessagingService() {
                         explicitToken = token,
                     )
                 }
-            } ?: Log.w(TAG, "Timed out syncing refreshed FCM token; it will sync on next app launch.")
+            } ?: DiagnosticLog.log("Push", "Timed out syncing refreshed FCM token; it will sync on next app launch.")
         }
     }
 
@@ -45,13 +45,11 @@ class NestFirebaseMessagingService : FirebaseMessagingService() {
                     data = message.data,
                     messageId = message.messageId,
                 )
-            } ?: Log.w(TAG, "Timed out handling push ${message.messageId}.")
+            } ?: DiagnosticLog.log("Push", "Timed out handling push ${message.messageId}.")
         }
     }
 
     companion object {
-        private const val TAG = "NestFcmService"
-
         // Firebase allows roughly 10 seconds of work per high-priority message.
         private const val MESSAGE_TIMEOUT_MS = 9_000L
         private const val TOKEN_SYNC_TIMEOUT_MS = 9_000L
@@ -78,6 +76,7 @@ class NestFirebaseMessagingService : FirebaseMessagingService() {
                 fallbackMessageId = messageId,
                 nowEpochMs = nowEpochMs,
             ) ?: return dropped("not a doorbell chime payload")
+            DiagnosticLog.log("Push", "Chime for ${event.deviceId} received ${nowEpochMs - event.timestampMs} ms after the ring")
 
             if (!event.isFreshEvent(nowEpochMs = nowEpochMs)) {
                 return dropped("stale event (${nowEpochMs - event.timestampMs} ms old)")
@@ -113,11 +112,12 @@ class NestFirebaseMessagingService : FirebaseMessagingService() {
             }
 
             notifyFn(ownedCamera.displayName, ownedCamera.id, snapshot)
+            DiagnosticLog.log("Push", "Notification posted for ${ownedCamera.id}${if (snapshot != null) " with snapshot" else ""}")
             return true
         }
 
         private fun dropped(reason: String): Boolean {
-            Log.i(TAG, "Doorbell push ignored: $reason")
+            DiagnosticLog.log("Push", "Doorbell push ignored: $reason")
             return false
         }
     }

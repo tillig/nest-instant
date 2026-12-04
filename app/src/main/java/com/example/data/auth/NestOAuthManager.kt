@@ -18,6 +18,7 @@ import com.example.data.local.TokenAndPrefsStore
 import com.example.data.model.AuthSession
 import com.example.data.model.SdmConfigStatus
 import com.example.data.remote.GoogleOAuthApiService
+import com.example.diagnostics.DiagnosticLog
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -216,7 +217,9 @@ open class NestOAuthManager(
             if (current.isAccessTokenFresh()) {
                 return@runCatching current.accessToken
             }
+            val refreshStarted = android.os.SystemClock.elapsedRealtime()
             val (updated, idToken) = refreshSession(current)
+            DiagnosticLog.log("Auth", "Access token refreshed in ${android.os.SystemClock.elapsedRealtime() - refreshStarted} ms")
             if (idToken != null && !isFirebaseSignedIn()) {
                 signInFirebaseWithIdToken(idToken)
             }

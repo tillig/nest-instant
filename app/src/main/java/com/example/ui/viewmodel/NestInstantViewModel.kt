@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.example.NestInstantApp
 import com.example.data.auth.NestOAuthManager
 import com.example.data.local.CameraSnapshotStore
+import com.example.diagnostics.DiagnosticLog
 import com.example.data.local.TokenAndPrefsStore
 import com.example.data.model.AppPreferences
 import com.example.data.model.CameraDeviceType
@@ -38,6 +39,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -142,7 +144,15 @@ class NestInstantViewModel(
     // cold-starts the app. Hold it until there is a camera to open.
     private var pendingDoorbellLaunch: DoorbellLaunchRequest? = null
 
-    private data class DoorbellLaunchRequest(val cameraId: String?)
+    private data class DoorbellLaunchRequest(val cameraId: String?, val requestedAtElapsedMs: Long)
+
+    // While a doorbell launch is connecting, other cameras wait, so they do not compete with it
+    // for SDM calls and bandwidth. Cleared when its video starts, it fails, or the head start ends.
+    private var priorityCameraId: String? = null
+    private var priorityWaitJob: Job? = null
+    private val deferredStarts = linkedMapOf<String, DeferredStart>()
+
+    private data class DeferredStart(val camera: NestCamera, val forceRestart: Boolean)
 
     @Volatile
     private var isAppInForeground = true
@@ -259,6 +269,7 @@ class NestInstantViewModel(
     }
 
     fun onAppForegrounded() {
+        DiagnosticLog.log("App", "Foregrounded")
         isAppInForeground = true
         retryCounts.clear()
         rateLimitRetryCounts.clear()
@@ -268,6 +279,7 @@ class NestInstantViewModel(
 
         ensurePushAccountLinked()
         syncPushRegistrationIfReady()
+        resolvePendingDoorbellLaunch()
 
         val toRestore = pausedCameraIdsForSleep
         pausedCameraIdsForSleep = emptySet()
@@ -300,6 +312,7 @@ class NestInstantViewModel(
         isInPipMode: Boolean,
     ) {
         if (isChangingConfigurations || isInPipMode) return
+        DiagnosticLog.log("App", "Backgrounded")
         isAppInForeground = false
 
         val activeOrErrorIds = _uiState.value.streamStates.entries
@@ -402,12 +415,16 @@ class NestInstantViewModel(
     }
 
     fun triggerInstantDoorbellLaunch(cameraId: String? = null) {
-        pendingDoorbellLaunch = DoorbellLaunchRequest(cameraId)
+        DiagnosticLog.log("Launch", "Doorbell launch requested for ${cameraId ?: "pinned doorbell"}")
+        pendingDoorbellLaunch = DoorbellLaunchRequest(cameraId, SystemClock.elapsedRealtime())
         resolvePendingDoorbellLaunch()
     }
 
     private fun resolvePendingDoorbellLaunch() {
         val request = pendingDoorbellLaunch ?: return
+        // A notification tap reaches the activity before it is foregrounded, and a stream started
+        // then would stop at once. onAppForegrounded resolves the launch instead.
+        if (!isAppInForeground) return
         val cameras = _uiState.value.cameras
         if (cameras.isEmpty()) return
         pendingDoorbellLaunch = null
@@ -415,8 +432,37 @@ class NestInstantViewModel(
             ?: cameras.firstOrNull { it.isPinnedDoorbell }
             ?: cameras.firstOrNull { it.type == CameraDeviceType.DOORBELL }
             ?: cameras.first()
+        DiagnosticLog.log(
+            "Launch",
+            "Opening ${doorbell.id} ${SystemClock.elapsedRealtime() - request.requestedAtElapsedMs} ms after the tap",
+        )
         _uiState.update { it.copy(instantDoorbellPendingCameraId = doorbell.id) }
+        prioritize(doorbell.id)
         startStream(doorbell)
+    }
+
+    private fun prioritize(cameraId: String) {
+        priorityCameraId = cameraId
+        priorityWaitJob?.cancel()
+        priorityWaitJob = viewModelScope.launch {
+            withTimeoutOrNull(PRIORITY_HEAD_START_MS) {
+                uiState.first { state ->
+                    when (val stream = state.streamStateFor(cameraId)) {
+                        is StreamState.Live -> stream.firstFrameMs != null
+                        is StreamState.Error -> true
+                        else -> false
+                    }
+                }
+            }
+            priorityCameraId = null
+            val waiting = deferredStarts.values.toList()
+            deferredStarts.clear()
+            if (waiting.isNotEmpty() && isAppInForeground) {
+                DiagnosticLog.log("Launch", "Starting ${waiting.size} other camera(s) after $cameraId")
+                startAllOnlineStreams(waiting.filterNot { it.forceRestart }.map { it.camera })
+                startAllOnlineStreams(waiting.filter { it.forceRestart }.map { it.camera }, forceRestart = true)
+            }
+        }
     }
 
     fun consumeInstantDoorbellNavigation() {
@@ -529,6 +575,15 @@ class NestInstantViewModel(
         cameras: List<NestCamera>,
         forceRestart: Boolean = false,
     ) {
+        val priority = priorityCameraId
+        if (priority != null) {
+            cameras.filter { it.id == priority && !it.isOffline }.forEach { startStream(it) }
+            cameras.filter { it.id != priority && !it.isOffline }.forEach { camera ->
+                val earlier = deferredStarts[camera.id]?.forceRestart ?: false
+                deferredStarts[camera.id] = DeferredStart(camera, forceRestart || earlier)
+            }
+            return
+        }
         val prefs = _uiState.value.preferences
         var onlineIndex = 0
         cameras.forEach { camera ->
@@ -595,7 +650,16 @@ class NestInstantViewModel(
             if (initialDelayMs > 0L) {
                 delay(initialDelayMs)
             }
-            if (!isAppInForeground) return@launch
+            if (!isAppInForeground) {
+                // Left as Negotiating, nothing would ever restart it; onAppForegrounded will.
+                pausedCameraIdsForSleep = pausedCameraIdsForSleep + camera.id
+                updateCameraStreamState(camera.id, StreamState.Idle)
+                return@launch
+            }
+            DiagnosticLog.log(
+                "Stream",
+                "${camera.id} starting ${protocol.name}${if (silentRetry) " (retry)" else ""}",
+            )
 
             val mutex = cameraMutexes.getOrPut(camera.id) { Mutex() }
             mutex.withLock {
@@ -664,6 +728,11 @@ class NestInstantViewModel(
             if (!stillWaitingForVideo) return@launch
 
             val currentRetry = retryCounts.getOrDefault(camera.id, 0)
+            DiagnosticLog.log(
+                "Stream",
+                "${camera.id} no video after ${streamFirstFrameTimeoutMs} ms in state ${currentState.javaClass.simpleName}" +
+                    if (currentRetry < MAX_STREAM_AUTO_RETRIES) "; retrying" else "; giving up",
+            )
             if (currentRetry < MAX_STREAM_AUTO_RETRIES) {
                 retryCounts[camera.id] = currentRetry + 1
                 startStream(
@@ -706,6 +775,7 @@ class NestInstantViewModel(
                 muteAudioOnStart = muteOnStart,
                 includeLocalMic = includeLocalMic,
                 onIceConnected = { token ->
+                    DiagnosticLog.log("Stream", "${camera.id} connected at ${SystemClock.elapsedRealtime() - startElapsed} ms")
                     if (activeSessionTokens[camera.id] == token) {
                         retryCounts[camera.id] = 0
                         rateLimitRetryCounts[camera.id] = 0
@@ -721,9 +791,14 @@ class NestInstantViewModel(
                 },
             )
             activeSessionTokens[camera.id] = offerSession.sessionToken
+            DiagnosticLog.log("Stream", "${camera.id} offer ready at ${SystemClock.elapsedRealtime() - startElapsed} ms")
 
             val negotiated = cameraRepository.requestWebRtcStream(camera.id, offerSession.offerSdp)
                 .getOrThrow()
+            DiagnosticLog.log(
+                "Stream",
+                "${camera.id} SDM answered in ${negotiated.signalingMs} ms, at ${SystemClock.elapsedRealtime() - startElapsed} ms",
+            )
             val answerSdp = negotiated.answerSdp
                 ?: throw IllegalStateException("Missing answerSdp from Nest SDM.")
 
@@ -787,6 +862,7 @@ class NestInstantViewModel(
         reason: String,
     ) {
         if (activeSessionTokens[camera.id] != sessionToken) return
+        DiagnosticLog.log("Stream", "${camera.id} WebRTC dropped: $reason")
 
         if (!isAppInForeground) {
             pausedCameraIdsForSleep = pausedCameraIdsForSleep + camera.id
@@ -848,6 +924,7 @@ class NestInstantViewModel(
     ) {
         try {
             val negotiated = cameraRepository.requestRtspStreamUrl(camera.id).getOrThrow()
+            DiagnosticLog.log("Stream", "${camera.id} SDM returned RTSP URL in ${negotiated.signalingMs} ms")
             val rtspUrl = negotiated.rtspUrl
                 ?: throw IllegalStateException("Missing RTSP stream URL from Nest SDM.")
 
@@ -926,6 +1003,10 @@ class NestInstantViewModel(
 
         val httpException = error as? HttpException ?: error.cause as? HttpException
         val httpCode = httpException?.code()
+        DiagnosticLog.log(
+            "Stream",
+            "${camera.id} ${protocol.name} start failed: ${httpCode?.let { "HTTP $it " } ?: ""}${error.javaClass.simpleName}: ${error.message}",
+        )
         val isRateLimited = error is SdmRateLimitException || httpCode == 429
         val isTransientServerError = httpCode in listOf(500, 502, 503, 504) ||
             error is java.net.SocketTimeoutException ||
@@ -1007,6 +1088,7 @@ class NestInstantViewModel(
             val start = recordedStart ?: (now - current.signalingMs)
             val totalTtff = (now - start).coerceAtLeast(current.signalingMs)
             updateCameraStreamState(cameraId, current.copy(firstFrameMs = totalTtff))
+            DiagnosticLog.log("Stream", "$cameraId first frame at $totalTtff ms (${current.protocol.name})")
             viewModelScope.launch(Dispatchers.IO) {
                 cameraRepository.recordMeasuredLatency(cameraId, totalTtff)
             }
@@ -1323,6 +1405,7 @@ class NestInstantViewModel(
                 cameraIds = cameraIds,
                 alertsEnabled = alertsEnabled,
             ).onSuccess {
+                DiagnosticLog.log("Push", "Registered ${cameraIds.size} camera(s), alerts ${if (alertsEnabled) "on" else "off"}")
                 lastSyncedPush = desired
                 _uiState.update {
                     it.copy(
@@ -1332,6 +1415,7 @@ class NestInstantViewModel(
                     )
                 }
             }.onFailure { err ->
+                DiagnosticLog.log("Push", "Registration failed: ${err.javaClass.simpleName}: ${err.message}")
                 _uiState.update {
                     it.copy(
                         isPushSynced = false,
@@ -1351,6 +1435,9 @@ class NestInstantViewModel(
         pushLinkJob = null
         lastSyncedPush = null
         pendingDoorbellLaunch = null
+        priorityWaitJob?.cancel()
+        priorityCameraId = null
+        deferredStarts.clear()
         rateLimitRetryJobs.values.forEach { it.cancel() }
         rateLimitRetryJobs.clear()
         rateLimitRetryCounts.clear()
@@ -1428,6 +1515,10 @@ class NestInstantViewModel(
         private const val MAX_STREAM_AUTO_RETRIES = 2
         private const val MAX_RATE_LIMIT_RETRIES = 3
         private const val SNAPSHOT_FIRST_DELAY_MS = 2_000L
+
+        // Long enough for a doorbell to connect alone, short enough that other cameras are not
+        // noticeably late if it is slow.
+        private const val PRIORITY_HEAD_START_MS = 8_000L
         private const val SNAPSHOT_INTERVAL_MS = 30_000L
     }
 }
