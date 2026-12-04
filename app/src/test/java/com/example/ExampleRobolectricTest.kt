@@ -5,10 +5,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -729,8 +732,7 @@ class ExampleRobolectricTest {
 
         composeRule.onNodeWithTag("offline_badge_door-offline", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("offline_overlay_door-offline", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("OFFLINE").assertIsDisplayed()
-        composeRule.onNodeWithText("Offline").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Offline").assertCountEquals(2)
 
         composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-online"))
         composeRule.onNodeWithTag("offline_badge_cam-online", useUnmergedTree = true).assertDoesNotExist()
@@ -808,16 +810,16 @@ class ExampleRobolectricTest {
             }
 
             // Default: friendly LIVE badge, no ms/protocol jargon
-            composeRule.onNodeWithText("LIVE").assertIsDisplayed()
+            composeRule.onNodeWithText("Live").assertIsDisplayed()
             composeRule.onNodeWithText("RTSP · 887ms").assertDoesNotExist()
-            composeRule.onNodeWithText("LAST 923ms").assertDoesNotExist()
+            composeRule.onNodeWithText("Last 923ms").assertDoesNotExist()
             composeRule.onNodeWithText("Yard · 923ms").assertDoesNotExist()
 
             // Advanced diagnostics enabled: protocol and latency appear
             showDiagnostics = true
             composeRule.waitForIdle()
             composeRule.onNodeWithText("RTSP · 887ms").assertIsDisplayed()
-            composeRule.onNodeWithText("LAST 923ms").assertIsDisplayed()
+            composeRule.onNodeWithText("Last 923ms").assertIsDisplayed()
             composeRule.onNodeWithText("Yard · 923ms").assertIsDisplayed()
         } finally {
             rtspManager.release()
@@ -1100,8 +1102,8 @@ class ExampleRobolectricTest {
                 }
             }
 
-            composeRule.onNodeWithText("PINNED · CAMERA").assertIsDisplayed()
-            composeRule.onNodeWithText("DOORBELL").assertIsDisplayed()
+            composeRule.onNodeWithText("Pinned · Camera").assertIsDisplayed()
+            composeRule.onNodeWithText("Doorbell").assertIsDisplayed()
             composeRule.onNodeWithText("DOORBELL PRIORITY").assertDoesNotExist()
             composeRule.onNodeWithText("Instant Focus").assertDoesNotExist()
             composeRule.onNodeWithTag("pin_camera_cam-yard", useUnmergedTree = true).assertDoesNotExist()
@@ -2753,6 +2755,194 @@ class ExampleRobolectricTest {
             idleUntil { !vm.uiState.value.isRefreshingDevices }
             assertFalse(vm.uiState.value.isUserRefreshing)
             assertEquals("The user refresh joins the running fetch", 1, listCalls)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `cameraSnapshotStore keeps the latest frame per camera and clears on sign-out`() {
+        val dir = java.nio.file.Files.createTempDirectory("snapshots").toFile()
+        val store = com.example.data.local.CameraSnapshotStore(dir)
+
+        assertNull(store.load("cam/1"))
+        store.save("cam/1", byteArrayOf(1, 2))
+        store.save("cam/1", byteArrayOf(3))
+        assertTrue(store.load("cam/1")!!.contentEquals(byteArrayOf(3)))
+
+        store.clear()
+        assertNull(store.load("cam/1"))
+    }
+
+    @Test
+    fun `frameSnapshot repacks padded I420 planes into NV21`() {
+        // 2x2 frame with row padding: strideY 4, chroma stride 2.
+        val y = java.nio.ByteBuffer.wrap(byteArrayOf(1, 2, 0, 0, 3, 4, 0, 0))
+        val u = java.nio.ByteBuffer.wrap(byteArrayOf(5, 0))
+        val v = java.nio.ByteBuffer.wrap(byteArrayOf(6, 0))
+
+        val nv21 = com.example.streaming.FrameSnapshot.toNv21(2, 2, y, 4, u, 2, v, 2)
+
+        assertTrue(nv21.contentEquals(byteArrayOf(1, 2, 3, 4, 6, 5)))
+        assertEquals(640 to 360, com.example.streaming.FrameSnapshot.scaledSize(1920, 1080, 640))
+        assertEquals(318 to 238, com.example.streaming.FrameSnapshot.scaledSize(319, 239, 640))
+    }
+
+    @Test
+    fun `cameraGrid shows the last frame behind the spinner while connecting`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        fun camera(id: String) = NestCamera(
+            id = id,
+            resourceName = "enterprises/p/devices/$id",
+            displayName = id,
+            roomName = "Porch",
+            type = CameraDeviceType.CAMERA,
+            supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+            supportsTwoWayAudio = false,
+        )
+        val snapshot = android.graphics.Bitmap.createBitmap(16, 9, android.graphics.Bitmap.Config.ARGB_8888)
+            .asImageBitmap()
+
+        composeRule.setContent {
+            NestInstantTheme {
+                CameraGrid(
+                    cameras = listOf(camera("seen-before")),
+                    streamStates = mapOf(
+                        "seen-before" to StreamState.Negotiating("seen-before", StreamProtocol.WEB_RTC, 0L),
+                    ),
+                    exoPlayers = emptyMap(),
+                    webRtcEngine = WebRtcEngine(context),
+                    deviceSyncError = null,
+                    snapshots = mapOf("seen-before" to snapshot),
+                    onStartStream = {},
+                    onToggleMute = {},
+                    onToggleTwoWayMic = { _, _ -> },
+                    onFirstWebRtcFrame = {},
+                    onPinCamera = {},
+                    onEnterPip = {},
+                    onExpandFocus = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("camera_snapshot", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Connecting…").assertIsDisplayed()
+    }
+
+    @Test
+    fun `cameraGrid falls back to a plain surface for a camera never seen before`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        composeRule.setContent {
+            NestInstantTheme {
+                CameraGrid(
+                    cameras = listOf(
+                        NestCamera(
+                            id = "brand-new",
+                            resourceName = "enterprises/p/devices/brand-new",
+                            displayName = "Brand New",
+                            roomName = "Porch",
+                            type = CameraDeviceType.CAMERA,
+                            supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                            supportsTwoWayAudio = false,
+                        )
+                    ),
+                    streamStates = mapOf(
+                        "brand-new" to StreamState.Negotiating("brand-new", StreamProtocol.WEB_RTC, 0L),
+                    ),
+                    exoPlayers = emptyMap(),
+                    webRtcEngine = WebRtcEngine(context),
+                    deviceSyncError = null,
+                    onStartStream = {},
+                    onToggleMute = {},
+                    onToggleTwoWayMic = { _, _ -> },
+                    onFirstWebRtcFrame = {},
+                    onPinCamera = {},
+                    onEnterPip = {},
+                    onExpandFocus = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("camera_snapshot", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Connecting…").assertIsDisplayed()
+    }
+
+    @Test
+    fun `viewModel loads saved snapshots for cached cameras and saves new ones`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsStore = InMemorySessionStore(context)
+        val jpeg = java.io.ByteArrayOutputStream().use { out ->
+            android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+            out.toByteArray()
+        }
+        val saved = java.util.concurrent.ConcurrentHashMap<String, ByteArray>(mapOf("cam-saved" to jpeg))
+        val store = object : com.example.data.local.CameraSnapshotStore(context.cacheDir) {
+            override fun load(cameraId: String): ByteArray? = saved[cameraId]
+            override fun save(cameraId: String, jpeg: ByteArray) {
+                saved[cameraId] = jpeg
+            }
+        }
+        val rtspManager = RtspPlayerManager(context)
+        val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+            }
+            val repo = NestCameraRepository(
+                sdmApi = FakeSdmApiService(),
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            db.cachedCameraDao().replaceAll(
+                listOf(
+                    CachedCameraEntity.fromDomain(
+                        NestCamera(
+                            id = "cam-saved",
+                            resourceName = "enterprises/p/devices/cam-saved",
+                            displayName = "Saved",
+                            roomName = "Porch",
+                            type = CameraDeviceType.CAMERA,
+                            supportedProtocols = listOf(StreamProtocol.RTSP),
+                            supportsTwoWayAudio = false,
+                        )
+                    )
+                )
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    snapshotStore = store,
+                )
+            }
+            fun idleUntil(condition: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (System.currentTimeMillis() < deadline && !condition()) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                        .idleFor(java.time.Duration.ofMillis(20))
+                    Thread.sleep(10)
+                }
+            }
+
+            idleUntil { "cam-saved" in vm.uiState.value.snapshots }
+            assertTrue("Saved snapshot should load for a cached camera", "cam-saved" in vm.uiState.value.snapshots)
+
+            vm.onSnapshotCaptured("cam-new", jpeg)
+            assertTrue("cam-new" in vm.uiState.value.snapshots)
+            idleUntil { saved.containsKey("cam-new") }
+            assertTrue("New snapshot should be saved", saved.containsKey("cam-new"))
         } finally {
             vmStore.clear()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())

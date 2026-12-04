@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import com.example.data.auth.NestOAuthManager
+import com.example.data.local.CameraSnapshotStore
 import com.example.data.local.NestInstantDatabase
 import com.example.data.local.TokenAndPrefsStore
 import com.example.data.remote.NetworkModule
@@ -24,6 +25,8 @@ class NestInstantApp : Application() {
     lateinit var webRtcEngine: WebRtcEngine
         private set
     lateinit var rtspPlayerManager: RtspPlayerManager
+        private set
+    lateinit var snapshotStore: CameraSnapshotStore
         private set
 
     override fun onCreate() {
@@ -50,5 +53,6 @@ class NestInstantApp : Application() {
             prewarm()
         }
         rtspPlayerManager = RtspPlayerManager(this)
+        snapshotStore = CameraSnapshotStore(java.io.File(noBackupFilesDir, "camera_snapshots"))
     }
 }

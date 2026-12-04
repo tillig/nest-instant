@@ -231,6 +231,7 @@ private fun NestInstantRoot(
                             }
                         },
                         onNotificationPromptShown = viewModel::markNotificationPromptShown,
+                        onSnapshotCaptured = viewModel::onSnapshotCaptured,
                     )
                 }
 
@@ -249,6 +250,7 @@ private fun NestInstantRoot(
                         onFirstWebRtcFrame = { viewModel.onFirstVideoFrameRendered(it) },
                         onEnterPip = onEnterPip,
                         onBack = { navController.popBackStack() },
+                        onSnapshotCaptured = viewModel::onSnapshotCaptured,
                     )
                 }
 

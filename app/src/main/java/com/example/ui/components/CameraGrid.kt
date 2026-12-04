@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,7 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -43,13 +42,12 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +93,8 @@ fun CameraGrid(
     showStreamingDiagnostics: Boolean = false,
     isRefreshing: Boolean = false,
     onRefresh: () -> Unit = {},
+    snapshots: Map<String, ImageBitmap> = emptyMap(),
+    onSnapshotCaptured: (String, ByteArray) -> Unit = { _, _ -> },
 ) {
     val primaryCamera = cameras.firstOrNull()
     val gridCameras = if (cameras.size > 1) cameras.drop(1) else emptyList()
@@ -108,8 +109,6 @@ fun CameraGrid(
             PullToRefreshDefaults.Indicator(
                 state = pullToRefreshState,
                 isRefreshing = isRefreshing,
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .testTag("camera_grid_refresh_indicator"),
@@ -156,6 +155,8 @@ fun CameraGrid(
                             exoPlayer = exoPlayers[primaryCamera.id],
                             webRtcEngine = webRtcEngine,
                             showStreamingDiagnostics = showStreamingDiagnostics,
+                            snapshot = snapshots[primaryCamera.id],
+                            onSnapshotCaptured = { onSnapshotCaptured(primaryCamera.id, it) },
                             onStartStream = { onStartStream(primaryCamera) },
                             onToggleMute = { onToggleMute(primaryCamera.id) },
                             onToggleTwoWayMic = { active -> onToggleTwoWayMic(primaryCamera.id, active) },
@@ -170,8 +171,8 @@ fun CameraGrid(
                 if (gridCameras.isNotEmpty()) {
                     item(span = { GridItemSpan(columns) }) {
                         Text(
-                            text = "ALL CAMERAS (${gridCameras.size})",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "All cameras",
+                            style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp),
                         )
@@ -187,6 +188,8 @@ fun CameraGrid(
                             exoPlayer = exoPlayers[camera.id],
                             webRtcEngine = webRtcEngine,
                             showStreamingDiagnostics = showStreamingDiagnostics,
+                            snapshot = snapshots[camera.id],
+                            onSnapshotCaptured = { onSnapshotCaptured(camera.id, it) },
                             onStartStream = { onStartStream(camera) },
                             onToggleMute = { onToggleMute(camera.id) },
                             onToggleTwoWayMic = { active -> onToggleTwoWayMic(camera.id, active) },
@@ -209,6 +212,8 @@ private fun PriorityCameraCard(
     exoPlayer: ExoPlayer?,
     webRtcEngine: WebRtcEngine,
     showStreamingDiagnostics: Boolean,
+    snapshot: ImageBitmap?,
+    onSnapshotCaptured: (ByteArray) -> Unit,
     onStartStream: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
@@ -225,14 +230,6 @@ private fun PriorityCameraCard(
         onClick = {
             if (isLive || isNegotiating) onExpandFocus() else onStartStream()
         },
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ),
-        elevation = CardDefaults.elevatedCardElevation(
-            defaultElevation = if (isLive) 6.dp else 2.dp,
-        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("camera_card_${camera.id}"),
@@ -247,7 +244,8 @@ private fun PriorityCameraCard(
                 isNegotiating = isNegotiating,
                 activeLive = activeLive,
                 showStreamingDiagnostics = showStreamingDiagnostics,
-                cornerRadius = 22.dp,
+                snapshot = snapshot,
+                onSnapshotCaptured = onSnapshotCaptured,
                 badgePadding = 12.dp,
                 onFirstWebRtcFrame = onFirstWebRtcFrame,
                 onStartStream = onStartStream,
@@ -289,6 +287,8 @@ private fun CameraGridItemCard(
     exoPlayer: ExoPlayer?,
     webRtcEngine: WebRtcEngine,
     showStreamingDiagnostics: Boolean,
+    snapshot: ImageBitmap?,
+    onSnapshotCaptured: (ByteArray) -> Unit,
     onStartStream: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleTwoWayMic: (Boolean) -> Unit,
@@ -305,19 +305,6 @@ private fun CameraGridItemCard(
         onClick = {
             if (isLive || isNegotiating) onExpandFocus() else onStartStream()
         },
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ),
-        border = BorderStroke(
-            width = if (isLive) 1.5.dp else 1.dp,
-            color = when {
-                isLive -> MaterialTheme.colorScheme.primary
-                camera.isOffline -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                else -> MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("camera_card_${camera.id}"),
@@ -332,7 +319,8 @@ private fun CameraGridItemCard(
                 isNegotiating = isNegotiating,
                 activeLive = activeLive,
                 showStreamingDiagnostics = showStreamingDiagnostics,
-                cornerRadius = 18.dp,
+                snapshot = snapshot,
+                onSnapshotCaptured = onSnapshotCaptured,
                 badgePadding = 10.dp,
                 onFirstWebRtcFrame = onFirstWebRtcFrame,
                 onStartStream = onStartStream,
@@ -394,7 +382,8 @@ private fun CameraVideoViewport(
     isNegotiating: Boolean,
     activeLive: StreamState.Live?,
     showStreamingDiagnostics: Boolean,
-    cornerRadius: androidx.compose.ui.unit.Dp,
+    snapshot: ImageBitmap?,
+    onSnapshotCaptured: (ByteArray) -> Unit,
     badgePadding: androidx.compose.ui.unit.Dp,
     onFirstWebRtcFrame: (String) -> Unit,
     onStartStream: () -> Unit,
@@ -404,7 +393,7 @@ private fun CameraVideoViewport(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)),
+            .clip(MaterialTheme.shapes.medium.copy(bottomStart = CornerSize(0.dp), bottomEnd = CornerSize(0.dp))),
     ) {
         LiveVideoSurface(
             camera = camera,
@@ -413,6 +402,8 @@ private fun CameraVideoViewport(
             exoPlayer = exoPlayer,
             onFirstWebRtcFrame = onFirstWebRtcFrame,
             onRetryStream = onStartStream,
+            snapshot = snapshot,
+            onSnapshotCaptured = onSnapshotCaptured,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -441,10 +432,10 @@ private fun CameraVideoViewport(
         ) {
             val isActualDoorbell = camera.type == CameraDeviceType.DOORBELL
             val deviceLabel = when {
-                isActualDoorbell && camera.isPinnedDoorbell -> "PINNED · DOORBELL"
-                camera.isPinnedDoorbell -> "PINNED · CAMERA"
-                isActualDoorbell -> "DOORBELL"
-                else -> "CAMERA"
+                isActualDoorbell && camera.isPinnedDoorbell -> "Pinned · Doorbell"
+                camera.isPinnedDoorbell -> "Pinned · Camera"
+                isActualDoorbell -> "Doorbell"
+                else -> "Camera"
             }
             DeviceBadgePill(
                 isDoorbell = isActualDoorbell,
@@ -535,16 +526,9 @@ private fun CameraLiveControlBar(
 
         if (camera.supportsTwoWayAudio && activeLive.protocol == StreamProtocol.WEB_RTC) {
             val micOn = activeLive.isTwoWayMicActive
-            FilledTonalIconButton(
-                onClick = { onToggleTwoWayMic(micOn) },
-                colors = if (micOn) {
-                    IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary,
-                    )
-                } else {
-                    IconButtonDefaults.filledTonalIconButtonColors()
-                },
+            FilledTonalIconToggleButton(
+                checked = micOn,
+                onCheckedChange = { onToggleTwoWayMic(micOn) },
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("two_way_mic_button_${camera.id}"),
@@ -596,34 +580,43 @@ private fun PinCameraButton(
     }
 }
 
+// Badges sit on video, so they use a fixed scrim like the system's own video overlays rather
+// than theme colors that can vanish against the picture.
+@Composable
+private fun VideoBadge(
+    label: String,
+    testTag: String,
+    leading: @Composable () -> Unit = {},
+) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.6f),
+        contentColor = Color.White,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            leading()
+            Text(text = label, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
 @Composable
 private fun DeviceBadgePill(
     isDoorbell: Boolean,
     label: String,
     cameraId: String,
 ) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.68f),
-        shape = RoundedCornerShape(999.dp),
-        modifier = Modifier.testTag("device_badge_$cameraId"),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = if (isDoorbell) Icons.Rounded.Doorbell else Icons.Rounded.Videocam,
-                contentDescription = null,
-                tint = if (isDoorbell) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-            )
-        }
+    VideoBadge(label = label, testTag = "device_badge_$cameraId") {
+        Icon(
+            imageVector = if (isDoorbell) Icons.Rounded.Doorbell else Icons.Rounded.Videocam,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
@@ -638,73 +631,57 @@ private fun ProtocolLatencyBadge(
     val badgeText: String? = if (showStreamingDiagnostics) {
         when {
             isLive && activeLive != null -> {
-                val proto = if (activeLive.protocol == StreamProtocol.WEB_RTC) "WEBRTC" else "RTSP"
+                val proto = if (activeLive.protocol == StreamProtocol.WEB_RTC) "WebRTC" else "RTSP"
                 val ms = activeLive.firstFrameMs?.let { " · ${it}ms" } ?: ""
                 "$proto$ms"
             }
-            isNegotiating -> "CONNECTING"
-            camera.lastLatencyMs != null -> "LAST ${camera.lastLatencyMs}ms"
-            else -> camera.supportedProtocols.firstOrNull()?.name?.replace("_", "") ?: "LIVE"
+            isNegotiating -> "Connecting"
+            camera.lastLatencyMs != null -> "Last ${camera.lastLatencyMs}ms"
+            else -> null
         }
     } else {
         when {
-            isLive -> "LIVE"
-            isNegotiating -> "CONNECTING"
+            isLive -> "Live"
+            isNegotiating -> "Connecting"
             else -> null
         }
     }
 
     if (badgeText == null) return
 
-    Surface(
-        color = Color.Black.copy(alpha = 0.68f),
-        shape = RoundedCornerShape(999.dp),
-        modifier = Modifier.testTag("status_badge_${camera.id}"),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (isLive) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(MaterialTheme.colorScheme.tertiary, CircleShape),
-                )
-            }
-            Text(
-                text = badgeText,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isLive) Color.White else MaterialTheme.colorScheme.primary,
+    VideoBadge(label = badgeText, testTag = "status_badge_${camera.id}") {
+        if (isLive) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(LiveIndicatorRed, CircleShape),
             )
         }
     }
 }
 
+// The conventional red "recording" dot; it means live everywhere, so it is not a theme color.
+private val LiveIndicatorRed = Color(0xFFE53935)
+
 @Composable
 private fun OfflineBadgePill(cameraId: String) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
-        shape = RoundedCornerShape(999.dp),
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.small,
         modifier = Modifier.testTag("offline_badge_$cameraId"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.CloudOff,
-                contentDescription = "Offline",
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(13.dp),
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
             )
-            Text(
-                text = "OFFLINE",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
+            Text(text = "Offline", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -727,10 +704,9 @@ private fun BatteryBadgePill(
         clampedPercent > 15 -> Icons.Rounded.Battery1Bar
         else -> Icons.Rounded.BatteryAlert
     }
-    val (bgColor, tint) = when {
-        isCharging -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f) to MaterialTheme.colorScheme.tertiary
-        clampedPercent <= 15 -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f) to MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = when {
+        clampedPercent <= 15 && !isCharging -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val accessibilityLabel = if (isCharging) {
         "Battery charging, $clampedPercent percent"
@@ -738,44 +714,37 @@ private fun BatteryBadgePill(
         "Battery level $clampedPercent percent"
     }
 
-    Surface(
-        color = bgColor,
-        shape = RoundedCornerShape(999.dp),
+    Row(
         modifier = Modifier.testTag("battery_badge_$cameraId"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = accessibilityLabel,
-                tint = tint,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = "$clampedPercent%",
-                style = MaterialTheme.typography.labelSmall,
-                color = tint,
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = accessibilityLabel,
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = "$clampedPercent%",
+            style = MaterialTheme.typography.labelMedium,
+            color = tint,
+        )
     }
 }
 
 @Composable
 private fun SyncErrorBanner(message: String) {
     Surface(
-        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
             text = message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(12.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(16.dp),
         )
     }
 }

@@ -26,9 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,17 +43,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -69,6 +72,7 @@ import com.example.R
 import com.example.data.model.NestCamera
 import com.example.data.model.StreamProtocol
 import com.example.data.model.StreamState
+import com.example.streaming.FrameSnapshot
 import com.example.streaming.WebRtcEngine
 import org.webrtc.SurfaceViewRenderer
 import kotlin.math.abs
@@ -85,6 +89,8 @@ fun LiveVideoSurface(
     modifier: Modifier = Modifier,
     fillScreen: Boolean = false,
     onCanPanChanged: (Boolean) -> Unit = {},
+    snapshot: ImageBitmap? = null,
+    onSnapshotCaptured: (ByteArray) -> Unit = {},
 ) {
     val isThisCameraNegotiating = streamState is StreamState.Negotiating && streamState.cameraId == camera.id
     val isThisCameraLive = streamState is StreamState.Live && streamState.cameraId == camera.id
@@ -97,9 +103,11 @@ fun LiveVideoSurface(
     }
 
     Box(
-        modifier = modifier.background(Color(0xFF06080D)),
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
         contentAlignment = Alignment.Center,
     ) {
+        // Stays underneath live video until the first frame paints over it.
+        StandbyBackdrop(snapshot = snapshot)
         when {
             isThisCameraLive -> {
                 key(camera.id) {
@@ -118,6 +126,7 @@ fun LiveVideoSurface(
                             cameraId = camera.id,
                             fillScreen = fillScreen,
                             onCanPanChanged = onCanPanChanged,
+                            onSnapshotCaptured = onSnapshotCaptured,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -125,17 +134,15 @@ fun LiveVideoSurface(
 
                 // Connecting shimmer until first video frame lands
                 if (streamState.firstFrameMs == null) {
-                    ConnectingOverlay(label = "Starting video…")
+                    ConnectingOverlay(label = "Starting video…", overSnapshot = snapshot != null)
                 }
             }
 
             isThisCameraNegotiating -> {
-                StandbyBackdrop()
-                ConnectingOverlay(label = "Connecting…")
+                ConnectingOverlay(label = "Connecting…", overSnapshot = snapshot != null)
             }
 
             isThisCameraError -> {
-                StandbyBackdrop()
                 Column(
                     modifier = Modifier.padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -151,16 +158,12 @@ fun LiveVideoSurface(
                     Text(
                         text = streamState.message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.9f),
+                        color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = onRetryStream,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
                         modifier = Modifier.testTag("retry_stream_button_${camera.id}"),
                     ) {
                         Text(text = "Reconnect")
@@ -169,79 +172,51 @@ fun LiveVideoSurface(
             }
 
             camera.isOffline -> {
-                StandbyBackdrop()
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.55f))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f))
+                        .padding(16.dp)
                         .testTag("offline_overlay_${camera.id}"),
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .background(
-                                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.22f),
-                                    shape = CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudOff,
-                                contentDescription = "Camera offline",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Offline",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Color.White,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "Camera unreachable · Pull to refresh",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.72f),
-                            textAlign = TextAlign.Center,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.CloudOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Offline",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Camera unreachable. Pull to refresh.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
 
             else -> {
-                StandbyBackdrop()
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                shape = CircleShape,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Videocam,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(40.dp),
+                    )
                     Text(
                         text = "Tap to stream live",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.78f),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -249,56 +224,54 @@ fun LiveVideoSurface(
     }
 }
 
+/**
+ * The camera's last frame, dimmed so it reads as a still, or a camera icon on the plain surface
+ * the first time a camera is ever shown.
+ */
 @Composable
-private fun StandbyBackdrop() {
-    Image(
-        painter = painterResource(id = R.drawable.img_camera_standby),
-        contentDescription = stringResource(R.string.cd_standby_viewfinder),
-        contentScale = ContentScale.Crop,
-        modifier = Modifier
-            .fillMaxSize()
-            .alpha(0.45f),
-    )
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Black.copy(alpha = 0.25f),
-                        Color.Black.copy(alpha = 0.65f),
-                    )
-                )
-            )
-    )
+private fun StandbyBackdrop(snapshot: ImageBitmap?) {
+    if (snapshot != null) {
+        Image(
+            bitmap = snapshot,
+            contentDescription = stringResource(R.string.cd_last_frame),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("camera_snapshot"),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.35f)),
+        )
+    } else {
+        Icon(
+            imageVector = Icons.Rounded.Videocam,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+            modifier = Modifier.size(48.dp),
+        )
+    }
 }
 
 @Composable
-private fun ConnectingOverlay(label: String) {
-    val pulse by rememberInfiniteTransition(label = "connect_pulse").animateFloat(
-        initialValue = 0.6f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(550),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse_alpha",
-    )
+private fun ConnectingOverlay(label: String, overSnapshot: Boolean) {
+    // Over a photo, theme colors can vanish, so use white like the system's own video overlays.
+    val contentColor = if (overSnapshot) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
-        modifier = Modifier.alpha(pulse),
     ) {
         CircularProgressIndicator(
             modifier = Modifier.size(32.dp),
-            color = MaterialTheme.colorScheme.primary,
+            color = if (overSnapshot) Color.White else MaterialTheme.colorScheme.primary,
             strokeWidth = 3.dp,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
+            color = contentColor,
         )
     }
 }
@@ -473,10 +446,13 @@ fun Media3LivePlayerView(
     fillScreen: Boolean = false,
     cameraId: String = "rtsp",
     onCanPanChanged: (Boolean) -> Unit = {},
+    onSnapshotCaptured: (ByteArray) -> Unit = {},
 ) {
+    val latestOnSnapshot by rememberUpdatedState(onSnapshotCaptured)
     val playerViewHolder = remember {
         arrayOfNulls<PlayerView>(1)
     }
+    var firstFrameShown by remember(exoPlayer) { mutableStateOf(exoPlayer.playbackState == Player.STATE_READY) }
     var videoAspectRatio by remember(exoPlayer) {
         val sz = exoPlayer.videoSize
         val initial = if (sz.width > 0 && sz.height > 0) {
@@ -490,6 +466,10 @@ fun Media3LivePlayerView(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                firstFrameShown = true
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     val ratio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
@@ -503,9 +483,20 @@ fun Media3LivePlayerView(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            playerViewHolder[0]?.let { view -> capturePlayerFrame(view, latestOnSnapshot) }
             exoPlayer.removeListener(listener)
             playerViewHolder[0]?.player = null
             playerViewHolder[0] = null
+        }
+    }
+
+    // ExoPlayer has no frames to hand out without a surface, so copy what this view shows.
+    LaunchedEffect(exoPlayer) {
+        snapshotFlow { firstFrameShown }.first { it }
+        delay(RTSP_SNAPSHOT_FIRST_DELAY_MS)
+        while (isActive) {
+            playerViewHolder[0]?.let { view -> capturePlayerFrame(view, latestOnSnapshot) }
+            delay(RTSP_SNAPSHOT_INTERVAL_MS)
         }
     }
 
@@ -542,3 +533,26 @@ fun Media3LivePlayerView(
     }
 }
 
+private const val RTSP_SNAPSHOT_FIRST_DELAY_MS = 2_000L
+private const val RTSP_SNAPSHOT_INTERVAL_MS = 30_000L
+
+/** Copies the frame a [PlayerView]'s SurfaceView is showing and hands it back as a JPEG. */
+private fun capturePlayerFrame(view: PlayerView, onCaptured: (ByteArray) -> Unit) {
+    val surfaceView = view.videoSurfaceView as? android.view.SurfaceView ?: return
+    val width = surfaceView.width
+    val height = surfaceView.height
+    if (width <= 0 || height <= 0 || !surfaceView.holder.surface.isValid) return
+    val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+    runCatching {
+        android.view.PixelCopy.request(
+            surfaceView,
+            bitmap,
+            { result ->
+                if (result == android.view.PixelCopy.SUCCESS) {
+                    Thread { runCatching { onCaptured(FrameSnapshot.encodeJpeg(bitmap)) } }.start()
+                }
+            },
+            Handler(Looper.getMainLooper()),
+        )
+    }
+}

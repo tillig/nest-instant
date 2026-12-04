@@ -1,14 +1,18 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.NestInstantApp
 import com.example.data.auth.NestOAuthManager
+import com.example.data.local.CameraSnapshotStore
 import com.example.data.local.TokenAndPrefsStore
 import com.example.data.model.AppPreferences
 import com.example.data.model.CameraDeviceType
@@ -72,6 +76,8 @@ data class NestInstantUiState(
     val isPushSynced: Boolean = false,
     val syncedPushCameraCount: Int = 0,
     val pushSyncError: String? = null,
+    // The last frame seen from each camera, shown in its tile until live video arrives.
+    val snapshots: Map<String, ImageBitmap> = emptyMap(),
 ) {
     fun streamStateFor(cameraId: String): StreamState = streamStates[cameraId] ?: StreamState.Idle
 }
@@ -94,6 +100,7 @@ class NestInstantViewModel(
     val webRtcEngine: WebRtcEngine,
     val rtspPlayerManager: RtspPlayerManager,
     private val pushRegistrar: PushRegistrar = NoOpPushRegistrar,
+    private val snapshotStore: CameraSnapshotStore? = null,
     private val streamFirstFrameTimeoutMs: Long = DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS,
     private val streamStaggerMs: Long = DEFAULT_STREAM_STAGGER_MS,
     private val rateLimitBaseDelayMs: Long = DEFAULT_RATE_LIMIT_BASE_DELAY_MS,
@@ -121,6 +128,8 @@ class NestInstantViewModel(
     private val rateLimitRetryCounts = ConcurrentHashMap<String, Int>()
     private val startTimestamps = ConcurrentHashMap<String, Long>()
     private val earlyFirstFrames = ConcurrentHashMap<String, Long>()
+    private val snapshotJobs = ConcurrentHashMap<String, Job>()
+    private val requestedSnapshots = ConcurrentHashMap.newKeySet<String>()
 
     private var pushSyncJob: Job? = null
     private var refreshJob: Job? = null
@@ -218,6 +227,7 @@ class NestInstantViewModel(
         viewModelScope.launch {
             cameraRepository.observeCameras().collect { cameras ->
                 _uiState.update { it.copy(cameras = cameras) }
+                loadSnapshots(cameras.map { it.id })
                 syncPushRegistrationIfReady()
                 resolvePendingDoorbellLaunch()
                 autoConnectIfReady()
@@ -1000,8 +1010,57 @@ class NestInstantViewModel(
             viewModelScope.launch(Dispatchers.IO) {
                 cameraRepository.recordMeasuredLatency(cameraId, totalTtff)
             }
+            if (current.protocol == StreamProtocol.WEB_RTC) {
+                scheduleWebRtcSnapshots(cameraId)
+            }
         }
     }
+
+    private fun loadSnapshots(cameraIds: List<String>) {
+        val store = snapshotStore ?: return
+        val toLoad = cameraIds.filter { requestedSnapshots.add(it) }
+        if (toLoad.isEmpty()) return
+        viewModelScope.launch(ioDispatcher) {
+            val loaded = toLoad.mapNotNull { id ->
+                store.load(id)?.let { bytes -> decodeSnapshot(bytes)?.let { id to it } }
+            }
+            if (loaded.isNotEmpty()) {
+                // A frame captured while loading is newer than the one on disk, so keep it.
+                _uiState.update { state -> state.copy(snapshots = loaded.toMap() + state.snapshots) }
+            }
+        }
+    }
+
+    /**
+     * Saves a frame from a live camera as its placeholder. WebRTC frames come from the engine;
+     * RTSP frames come from the on-screen player, because ExoPlayer has no frames without a surface.
+     */
+    fun onSnapshotCaptured(cameraId: String, jpeg: ByteArray) {
+        val image = decodeSnapshot(jpeg) ?: return
+        _uiState.update { it.copy(snapshots = it.snapshots + (cameraId to image)) }
+        val store = snapshotStore ?: return
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { store.save(cameraId, jpeg) }
+        }
+    }
+
+    // A few seconds in, the picture has settled; after that, refresh occasionally so the
+    // placeholder stays close to what the camera sees now.
+    private fun scheduleWebRtcSnapshots(cameraId: String) {
+        snapshotJobs.remove(cameraId)?.cancel()
+        snapshotJobs[cameraId] = viewModelScope.launch {
+            delay(SNAPSHOT_FIRST_DELAY_MS)
+            while (isActive) {
+                val live = _uiState.value.streamStateFor(cameraId) as? StreamState.Live ?: break
+                if (live.protocol != StreamProtocol.WEB_RTC) break
+                webRtcEngine.captureSnapshot(cameraId)?.let { onSnapshotCaptured(cameraId, it) }
+                delay(SNAPSHOT_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun decodeSnapshot(jpeg: ByteArray): ImageBitmap? =
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap()
 
     private fun scheduleStreamExtension(
         cameraId: String,
@@ -1134,6 +1193,8 @@ class NestInstantViewModel(
         streamJobs.clear()
         extendJobs.values.forEach { it.cancel() }
         extendJobs.clear()
+        snapshotJobs.values.forEach { it.cancel() }
+        snapshotJobs.clear()
         activeSessionTokens.clear()
 
         val previousStates = _uiState.value.streamStates
@@ -1156,6 +1217,8 @@ class NestInstantViewModel(
         startupTimeoutJobs.clear()
         extendJobs.values.forEach { it.cancel() }
         extendJobs.clear()
+        snapshotJobs.values.forEach { it.cancel() }
+        snapshotJobs.clear()
         activeSessionTokens.clear()
         val previousStates = _uiState.value.streamStates
         webRtcEngine.closeAllSessions()
@@ -1172,6 +1235,7 @@ class NestInstantViewModel(
         rateLimitRetryJobs.remove(cameraId)?.cancel()
         startupTimeoutJobs.remove(cameraId)?.cancel()
         extendJobs.remove(cameraId)?.cancel()
+        snapshotJobs.remove(cameraId)?.cancel()
         activeSessionTokens.remove(cameraId)
         earlyFirstFrames.remove(cameraId)
         val previous = _uiState.value.streamStates[cameraId]
@@ -1304,8 +1368,10 @@ class NestInstantViewModel(
                 }
                 oAuthManager.signOutFirebase()
                 cameraRepository.clearAllLocalData()
+                snapshotStore?.let { store -> withContext(ioDispatcher) { store.clear() } }
             }
             autoConnectAttempted = false
+            requestedSnapshots.clear()
             _uiState.update {
                 it.copy(
                     authStatus = AuthStatus.SIGNED_OUT,
@@ -1314,6 +1380,7 @@ class NestInstantViewModel(
                     isCheckingCredential = false,
                     cameras = emptyList(),
                     streamStates = emptyMap(),
+                    snapshots = emptyMap(),
                     verifiedAccountEmail = null,
                     tokenExpiresAtEpochMs = null,
                     authError = null,
@@ -1346,6 +1413,7 @@ class NestInstantViewModel(
                 webRtcEngine = app.webRtcEngine,
                 rtspPlayerManager = app.rtspPlayerManager,
                 pushRegistrar = app.pushRegistrationRepository,
+                snapshotStore = app.snapshotStore,
             ) as T
         }
     }
@@ -1359,6 +1427,8 @@ class NestInstantViewModel(
         private const val DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 1_500L
         private const val MAX_STREAM_AUTO_RETRIES = 2
         private const val MAX_RATE_LIMIT_RETRIES = 3
+        private const val SNAPSHOT_FIRST_DELAY_MS = 2_000L
+        private const val SNAPSHOT_INTERVAL_MS = 30_000L
     }
 }
 
