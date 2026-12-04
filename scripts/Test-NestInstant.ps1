@@ -233,6 +233,15 @@ if ('Cloud' -in $Check) {
         if ((Get-PropertyValue -InputObject $oidc -Name 'audience') -ne $relayUrl) { $problems += 'OIDC audience' }
         if ($problems) { Add-Check -Resource 'Pub/Sub subscription' -Status 'Fail' -Detail "Wrong $($problems -join ', '). Run Deploy-NestInstant.ps1." } else { Add-Check -Resource 'Pub/Sub subscription' -Status 'Pass' -Detail $topic }
 
+        $allSubscriptions = @(Invoke-GCloud -Json -ArgumentList @('pubsub', 'subscriptions', 'list', "--project=$project"))
+        $duplicates = @(Get-DuplicateRelaySubscription -Subscription $allSubscriptions -Topic $topic -ServiceName $config.ServiceName -KeepName $config.SubscriptionName)
+        if ($duplicates.Count -gt 0) {
+            Add-Check -Resource 'Duplicate subscriptions' -Status 'Fail' -Detail "$(($duplicates | ForEach-Object { $_.name.Split('/')[-1] }) -join ', ') also push $topic to the relay, so every ring is sent twice. Run Deploy-NestInstant.ps1."
+        }
+        else {
+            Add-Check -Resource 'Duplicate subscriptions' -Status 'Pass'
+        }
+
         $expected = "projects/sdm-prod/topics/enterprise-$($config.SdmProjectId)"
         if ($topic -ne $expected -and $topic -notlike "projects/$project/topics/*") {
             Add-Check -Resource 'Device Access topic' -Status 'Warn' -Detail "Subscribed to $topic; the Device Access managed topic would be $expected. Confirm it matches the Device Access Console."
