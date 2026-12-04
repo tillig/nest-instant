@@ -534,6 +534,16 @@ if ($null -eq $subscription -and $subscriptionStatus -ne 'Skipped') {
 }
 Write-NestInstantResult -Resource "Subscription $($config.SubscriptionName)" -Status $subscriptionStatus -Detail $subscriptionDetail
 
+$allSubscriptions = @(Invoke-GCloud -Json -ArgumentList @('pubsub', 'subscriptions', 'list', "--project=$project"))
+$duplicates = @(Get-DuplicateRelaySubscription -Subscription $allSubscriptions -Topic $topic -ServiceName $config.ServiceName -KeepName $config.SubscriptionName)
+foreach ($duplicate in $duplicates) {
+    $duplicateName = $duplicate.name.Split('/')[-1]
+    if ($PSCmdlet.ShouldProcess($duplicateName, 'Delete subscription that sends every ring to the relay a second time')) {
+        $null = Invoke-GCloud -ArgumentList @('pubsub', 'subscriptions', 'delete', $duplicateName, "--project=$project")
+    }
+    Write-NestInstantResult -Resource "Subscription $duplicateName" -Status 'Removed' -Detail 'Duplicate of the managed subscription'
+}
+
 # --- Previous project cleanup ------------------------------------------------------------------
 
 if (-not [string]::IsNullOrWhiteSpace($RemoveFromProjectId)) {

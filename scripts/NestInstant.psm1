@@ -736,6 +736,54 @@ function Resolve-NestInstantConfiguration {
     }
 }
 
+function Get-DuplicateRelaySubscription {
+    <#
+    .SYNOPSIS
+        Finds subscriptions, other than the managed one, that push the same topic to the relay.
+    .DESCRIPTION
+        Pub/Sub delivers a copy of every message to each subscription, so a second one sends every ring to the relay twice. Cloud Run serves a service at more than one URL, so a match is any run.app host named for the service, at the relay's push path.
+    .PARAMETER Subscription
+        Subscriptions as returned by gcloud pubsub subscriptions list.
+    .PARAMETER Topic
+        The full topic name.
+    .PARAMETER ServiceName
+        The relay's Cloud Run service name.
+    .PARAMETER KeepName
+        The short name of the subscription the scripts manage.
+    .EXAMPLE
+        Get-DuplicateRelaySubscription -Subscription $list -Topic $topic -ServiceName 'nestinstant-push-relay' -KeepName 'nestinstant-doorbell'
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyCollection()]
+        [object[]]$Subscription = @(),
+
+        [Parameter(Mandatory)]
+        [string]$Topic,
+
+        [Parameter(Mandatory)]
+        [string]$ServiceName,
+
+        [Parameter(Mandatory)]
+        [string]$KeepName
+    )
+
+    $relayEndpoint = "^https://$([regex]::Escape($ServiceName))-[^/]+\.run\.app/pubsub-push$"
+    foreach ($candidate in $Subscription) {
+        $name = [string](Get-PropertyValue -InputObject $candidate -Name 'name' -Default '')
+        if ($name.Split('/')[-1] -eq $KeepName) {
+            continue
+        }
+        if ((Get-PropertyValue -InputObject $candidate -Name 'topic') -ne $Topic) {
+            continue
+        }
+        $endpoint = [string](Get-PropertyValue -InputObject (Get-PropertyValue -InputObject $candidate -Name 'pushConfig') -Name 'pushEndpoint' -Default '')
+        if ($endpoint -match $relayEndpoint) {
+            $candidate
+        }
+    }
+}
+
 function Write-NestInstantResult {
     <#
     .SYNOPSIS
@@ -773,6 +821,7 @@ Export-ModuleMember -Function @(
     'ConvertTo-NormalizedText',
     'Get-AndroidApplicationId',
     'Get-AndroidOAuthClient',
+    'Get-DuplicateRelaySubscription',
     'Get-GcpAccessToken',
     'Get-GitHubRepository',
     'Get-KeystoreFingerprint',

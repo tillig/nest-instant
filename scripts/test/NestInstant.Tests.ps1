@@ -105,3 +105,27 @@ Describe 'Get-NestInstantGitHubVariable' {
         $values['GOOGLE_SERVICES_JSON'] | Should -Be "{`n  `"a`": 1`n}"
     }
 }
+
+Describe 'Get-DuplicateRelaySubscription' {
+    It 'Finds other subscriptions pushing the topic to either relay URL, and nothing else' {
+        $topic = 'projects/p/topics/nest-events'
+        $relay = 'https://nestinstant-push-relay-abc123-uc.a.run.app/pubsub-push'
+        $subscriptions = @(
+            @{ Name = 'nestinstant-doorbell'; Topic = $topic; Endpoint = $relay }
+            @{ Name = 'nest-events-sub'; Topic = $topic; Endpoint = 'https://nestinstant-push-relay-815264745616.us-central1.run.app/pubsub-push' }
+            @{ Name = 'other-topic'; Topic = 'projects/p/topics/other'; Endpoint = $relay }
+            @{ Name = 'other-service'; Topic = $topic; Endpoint = 'https://someone-else-abc123-uc.a.run.app/pubsub-push' }
+            @{ Name = 'pull'; Topic = $topic; Endpoint = '' }
+        ) | ForEach-Object {
+            [pscustomobject]@{
+                name       = "projects/p/subscriptions/$($_.Name)"
+                topic      = $_.Topic
+                pushConfig = [pscustomobject]@{ pushEndpoint = $_.Endpoint }
+            }
+        }
+
+        $found = @(Get-DuplicateRelaySubscription -Subscription $subscriptions -Topic $topic -ServiceName 'nestinstant-push-relay' -KeepName 'nestinstant-doorbell')
+
+        $found.name | Should -Be @('projects/p/subscriptions/nest-events-sub')
+    }
+}
