@@ -62,6 +62,8 @@ Rerun either script at any time. Each reports every resource as created, updated
 
 `./scripts/Test-NestInstant.ps1` validates without changing anything. `-Check Push` shows whether any phone is registered, whether the relay can reach Firestore, and what the relay logged for recent rings. `-SendTestChime` sends a real notification to registered phones.
 
+The relay is configured to stay within Google Cloud's free tier, so it scales to zero and most rings start it cold, which delays the alert by the time the relay takes to start. If budget allows, two settings in `scripts/Deploy-NestInstant.ps1` shorten that: `--cpu-boost` speeds up each cold start and is billed only while starting, and `--min-instances=1` keeps one instance warm and removes cold starts entirely, at the cost of an always-on instance. The relay log's `receivedAgeMs` and `handledMs` show how much of an alert's delay the relay accounts for.
+
 On the phone, Settings > Share diagnostic log sends a timestamped log of camera startup steps, doorbell pushes, and why any push was ignored, without tokens. The same lines appear in `adb logcat` under `NestInstant/*` tags. Settings shows a message under Doorbell notifications if the phone could not register for alerts.
 
 ## Building and Testing
