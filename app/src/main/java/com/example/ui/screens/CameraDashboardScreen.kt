@@ -139,12 +139,12 @@ fun CameraDashboardScreen(
                 actions = {
                     IconButton(
                         onClick = onRefreshCameras,
-                        enabled = !uiState.isRefreshingDevices,
+                        enabled = !uiState.isUserRefreshing,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("refresh_cameras_button"),
                     ) {
-                        if (uiState.isRefreshingDevices) {
+                        if (uiState.isUserRefreshing) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp,
@@ -195,7 +195,7 @@ fun CameraDashboardScreen(
                     webRtcEngine = webRtcEngine,
                     deviceSyncError = uiState.deviceSyncError,
                     showStreamingDiagnostics = uiState.preferences.showStreamingDiagnostics,
-                    isRefreshing = uiState.isRefreshingDevices,
+                    isRefreshing = uiState.isUserRefreshing,
                     onRefresh = onRefreshCameras,
                     onStartStream = onStartStream,
                     onToggleMute = onToggleMute,

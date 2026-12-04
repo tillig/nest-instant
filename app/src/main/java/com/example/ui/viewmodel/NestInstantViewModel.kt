@@ -55,6 +55,9 @@ data class NestInstantUiState(
     val configStatus: SdmConfigStatus,
     val cameras: List<NestCamera> = emptyList(),
     val isRefreshingDevices: Boolean = false,
+    // Only a refresh the user started shows the pull-to-refresh indicator. The launch refresh runs
+    // while the camera tiles already show their own connecting spinners.
+    val isUserRefreshing: Boolean = false,
     val deviceSyncError: String? = null,
     val streamStates: Map<String, StreamState> = emptyMap(),
     val preferences: AppPreferences = AppPreferences(),
@@ -120,6 +123,8 @@ class NestInstantViewModel(
     private val earlyFirstFrames = ConcurrentHashMap<String, Long>()
 
     private var pushSyncJob: Job? = null
+    private var refreshJob: Job? = null
+    private var recoverAfterRefresh = false
     private var pushLinkJob: Job? = null
     private var lastSyncedPush: Pair<List<String>, Boolean>? = null
     private var autoConnectAttempted = false
@@ -168,7 +173,7 @@ class NestInstantViewModel(
                         )
                     }
                     if (!wasSignedIn) {
-                        refreshCameras(silent = false)
+                        refreshCameras()
                         autoConnectIfReady()
                     }
                     ensurePushAccountLinked()
@@ -373,7 +378,7 @@ class NestInstantViewModel(
                             tokenExpiresAtEpochMs = session.expiresAtEpochMs,
                         )
                     }
-                    refreshCameras(silent = false, accessToken = session.accessToken)
+                    refreshCameras(accessToken = session.accessToken)
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -409,26 +414,32 @@ class NestInstantViewModel(
     }
 
     /**
-     * Fetches the device list. [recoverStalledStreams] is for an explicit pull to refresh: it
-     * restarts every stream without video. Background refreshes must not, because at launch the
-     * cached cameras are already negotiating and a restart throws that progress away.
+     * Fetches the device list. A [userInitiated] refresh shows the refresh indicator and afterward
+     * restarts every stream without video. Background refreshes must not restart streams, because
+     * at launch the cached cameras are already negotiating and a restart throws that progress away.
+     * A user refresh that arrives while a background one is running joins it.
      */
     fun refreshCameras(
-        silent: Boolean = false,
+        userInitiated: Boolean = false,
         accessToken: String? = null,
-        recoverStalledStreams: Boolean = false,
     ) {
-        if (_uiState.value.isRefreshingDevices) return
-        viewModelScope.launch {
-            if (!silent) {
-                _uiState.update { it.copy(isRefreshingDevices = true, deviceSyncError = null) }
-            }
-            cameraRepository.fetchNestCameraDevices(accessToken = accessToken)
+        if (userInitiated) {
+            recoverAfterRefresh = true
+            _uiState.update { it.copy(isUserRefreshing = true) }
+        }
+        if (refreshJob?.isActive == true) return
+        _uiState.update { it.copy(isRefreshingDevices = true, deviceSyncError = null) }
+        refreshJob = viewModelScope.launch {
+            val result = cameraRepository.fetchNestCameraDevices(accessToken = accessToken)
+            val recoverStalledStreams = recoverAfterRefresh
+            recoverAfterRefresh = false
+            result
                 .onSuccess { list ->
                     _uiState.update {
                         it.copy(
                             cameras = list,
                             isRefreshingDevices = false,
+                            isUserRefreshing = false,
                             deviceSyncError = null,
                         )
                     }
@@ -462,6 +473,7 @@ class NestInstantViewModel(
                     _uiState.update {
                         it.copy(
                             isRefreshingDevices = false,
+                            isUserRefreshing = false,
                             deviceSyncError = err.localizedMessage ?: "Failed to sync Nest devices.",
                         )
                     }
