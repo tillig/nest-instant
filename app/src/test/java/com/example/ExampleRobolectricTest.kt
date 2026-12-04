@@ -2371,12 +2371,12 @@ class ExampleRobolectricTest {
             assertEquals(1, vm.uiState.value.syncedPushCameraCount)
 
             vm.signOut()
+            assertTrue(vm.uiState.value.isSigningOut)
 
+            // isSigningOut clears in signOut's final state update. Auth status and the camera list
+            // change earlier, through their observers, so waiting on them races that update.
             val signOutDeadline = System.currentTimeMillis() + 3_000L
-            while (System.currentTimeMillis() < signOutDeadline &&
-                (vm.uiState.value.authStatus != com.example.ui.viewmodel.AuthStatus.SIGNED_OUT ||
-                    vm.uiState.value.cameras.isNotEmpty())
-            ) {
+            while (System.currentTimeMillis() < signOutDeadline && vm.uiState.value.isSigningOut) {
                 org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
                     .idleFor(java.time.Duration.ofMillis(20))
                 Thread.sleep(10)
