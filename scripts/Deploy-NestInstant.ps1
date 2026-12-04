@@ -381,9 +381,9 @@ $serviceArgs = @(
     "--project=$project", "--region=$($config.Region)",
     "--service-account=$relaySa", '--ingress=all', '--no-allow-unauthenticated',
     '--min-instances=0', '--max-instances=3', '--memory=256Mi',
-    # The relay scales to zero, so most doorbell rings cold-start it; extra CPU during startup
-    # shortens that, and is billed only while starting.
-    '--cpu-boost',
+    # Stays within the free tier: no idle instances and no startup CPU boost, at the cost of a
+    # cold start on most rings. CONTRIBUTING describes the paid options.
+    '--no-cpu-boost',
     "--set-env-vars=$(($desiredEnv.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ',')",
     "--update-labels=source-hash=$sourceHash"
 )
@@ -414,7 +414,7 @@ else {
     if ((Get-PropertyValue -InputObject (Get-PropertyValue -InputObject $serviceMetadata -Name 'annotations') -Name 'run.googleapis.com/ingress') -ne 'all') { $drift.Add('ingress') }
     if ((Get-PropertyValue -InputObject $templateAnnotations -Name 'autoscaling.knative.dev/maxScale') -ne '3') { $drift.Add('max instances') }
     if ((Get-PropertyValue -InputObject $templateAnnotations -Name 'autoscaling.knative.dev/minScale' -Default '0') -ne '0') { $drift.Add('min instances') }
-    if ((Get-PropertyValue -InputObject $templateAnnotations -Name 'run.googleapis.com/startup-cpu-boost') -ne 'true') { $drift.Add('startup CPU boost') }
+    if ((Get-PropertyValue -InputObject $templateAnnotations -Name 'run.googleapis.com/startup-cpu-boost') -eq 'true') { $drift.Add('startup CPU boost') }
     if ((Get-PropertyValue -InputObject $limits -Name 'memory') -ne '256Mi') { $drift.Add('memory') }
     foreach ($key in $desiredEnv.Keys) {
         if ($actualEnv[$key] -ne $desiredEnv[$key]) { $drift.Add($key) }
