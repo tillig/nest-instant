@@ -199,6 +199,8 @@ test("POST /pubsub-push fans out high-priority data FCM only to enabled owners a
   assert.equal(sentPayload.android.ttl, 120_000);
   const relayed = logs.find((l) => l.message === "Chime relayed");
   assert.equal(relayed.deviceId, "door-front-99");
+  assert.equal(relayed.receivedAgeMs, 5_000);
+  assert.equal(relayed.handledMs, 0);
   assert.equal(relayed.successCount, 1);
   assert.deepEqual(relayed.errors, ["messaging/registration-token-not-registered"]);
   assert.ok(!JSON.stringify(logs).includes("token-alice-1"), "FCM tokens must never be logged");

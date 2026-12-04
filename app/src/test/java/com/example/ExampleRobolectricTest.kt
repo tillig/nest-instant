@@ -2835,6 +2835,66 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `cameraGrid drops the last frame once live video is playing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val player = androidx.media3.exoplayer.ExoPlayer.Builder(context).build()
+        val snapshot = android.graphics.Bitmap.createBitmap(16, 9, android.graphics.Bitmap.Config.ARGB_8888)
+            .asImageBitmap()
+        fun live(firstFrameMs: Long?) = StreamState.Live(
+            cameraId = "door",
+            protocol = StreamProtocol.RTSP,
+            mediaSessionId = null,
+            rtspUrl = "rtsps://stream.example/door",
+            streamExtensionToken = null,
+            expiresAtEpochMs = Long.MAX_VALUE,
+            signalingMs = 500L,
+            firstFrameMs = firstFrameMs,
+            isAudioMuted = true,
+            isTwoWayMicActive = false,
+        )
+        var state by mutableStateOf(live(firstFrameMs = null))
+        try {
+            composeRule.setContent {
+                NestInstantTheme {
+                    CameraGrid(
+                        cameras = listOf(
+                            NestCamera(
+                                id = "door",
+                                resourceName = "enterprises/p/devices/door",
+                                displayName = "Door",
+                                roomName = "Porch",
+                                type = CameraDeviceType.DOORBELL,
+                                supportedProtocols = listOf(StreamProtocol.RTSP),
+                                supportsTwoWayAudio = false,
+                            )
+                        ),
+                        streamStates = mapOf("door" to state),
+                        exoPlayers = mapOf("door" to player),
+                        webRtcEngine = WebRtcEngine(context),
+                        deviceSyncError = null,
+                        snapshots = mapOf("door" to snapshot),
+                        onStartStream = {},
+                        onToggleMute = {},
+                        onToggleTwoWayMic = { _, _ -> },
+                        onFirstWebRtcFrame = {},
+                        onPinCamera = {},
+                        onEnterPip = {},
+                        onExpandFocus = {},
+                    )
+                }
+            }
+            // Negotiated but no frame yet: the last frame still covers the tile.
+            composeRule.onNodeWithTag("camera_snapshot", useUnmergedTree = true).assertIsDisplayed()
+
+            state = live(firstFrameMs = 1_200L)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("camera_snapshot", useUnmergedTree = true).assertDoesNotExist()
+        } finally {
+            player.release()
+        }
+    }
+
+    @Test
     fun `cameraGrid falls back to a plain surface for a camera never seen before`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         composeRule.setContent {
