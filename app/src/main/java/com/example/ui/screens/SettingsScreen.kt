@@ -192,12 +192,8 @@ fun SettingsScreen(
                 }
                 ListItem(
                     headlineContent = { Text("Alert registration") },
-                    supportingContent = {
-                        Text(
-                            text = pushRegistrationStatus,
-                            modifier = Modifier.testTag("push_registration_status"),
-                        )
-                    },
+                    supportingContent = { Text(pushRegistrationStatus) },
+                    modifier = Modifier.testTag("push_registration_status"),
                 )
                 val pushError = uiState.pushSyncError
                 if (!pushError.isNullOrBlank()) {

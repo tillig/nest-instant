@@ -541,7 +541,8 @@ private fun capturePlayerFrame(view: PlayerView, onCaptured: (ByteArray) -> Unit
     val surfaceView = view.videoSurfaceView as? android.view.SurfaceView ?: return
     val width = surfaceView.width
     val height = surfaceView.height
-    if (width <= 0 || height <= 0 || !surfaceView.holder.surface.isValid) return
+    // The holder or surface can be gone while the view is being torn down.
+    if (width <= 0 || height <= 0 || surfaceView.holder?.surface?.isValid != true) return
     val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
     runCatching {
         android.view.PixelCopy.request(

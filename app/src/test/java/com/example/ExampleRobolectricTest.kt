@@ -732,7 +732,7 @@ class ExampleRobolectricTest {
 
         composeRule.onNodeWithTag("offline_badge_door-offline", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("offline_overlay_door-offline", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onAllNodesWithText("Offline").assertCountEquals(2)
+        composeRule.onAllNodesWithText("Offline", useUnmergedTree = true).assertCountEquals(2)
 
         composeRule.onNodeWithTag("camera_grid").performScrollToNode(hasTestTag("camera_card_cam-online"))
         composeRule.onNodeWithTag("offline_badge_cam-online", useUnmergedTree = true).assertDoesNotExist()
@@ -2230,12 +2230,12 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("test_doorbell_notification_button").assertDoesNotExist()
         composeRule.onNodeWithTag("link_push_account_button").assertDoesNotExist()
         composeRule.onNodeWithTag("push_registration_status").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Pending sign-in").assertIsDisplayed()
+        composeRule.onNodeWithText("Pending sign-in", useUnmergedTree = true).assertIsDisplayed()
 
         linkedState = true
         syncedState = true
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Synced (2 cameras)").assertIsDisplayed()
+        composeRule.onNodeWithText("Synced (2 cameras)", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("switch_doorbell_alerts").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(false, toggledAlerts)
     }
