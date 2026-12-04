@@ -2997,6 +2997,8 @@ class ExampleRobolectricTest {
                 return ExecuteCommandResponse()
             }
         }
+        // Players outliving the test fail a later runTest with UncaughtExceptionsBeforeTest.
+        val createdPlayers = java.util.Collections.synchronizedList(mutableListOf<androidx.media3.exoplayer.ExoPlayer>())
         val rtspManager = object : RtspPlayerManager(context) {
             override fun playStreamUrl(
                 cameraId: String,
@@ -3005,7 +3007,16 @@ class ExampleRobolectricTest {
                 muteAudioOnStart: Boolean,
                 onFirstFrameRendered: () -> Unit,
                 onStreamError: (String) -> Unit,
-            ): androidx.media3.exoplayer.ExoPlayer = androidx.media3.exoplayer.ExoPlayer.Builder(context).build()
+            ): androidx.media3.exoplayer.ExoPlayer =
+                androidx.media3.exoplayer.ExoPlayer.Builder(context).build().also { createdPlayers.add(it) }
+
+            override fun release() {
+                synchronized(createdPlayers) {
+                    createdPlayers.forEach { runCatching { it.release() } }
+                    createdPlayers.clear()
+                }
+                super.release()
+            }
         }
         val webRtcEngine = WebRtcEngine(context)
         val vmStore = androidx.lifecycle.ViewModelStore()
