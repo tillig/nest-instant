@@ -99,6 +99,9 @@ fun LiveVideoSurface(
     val isThisCameraNegotiating = streamState is StreamState.Negotiating && streamState.cameraId == camera.id
     val isThisCameraLive = streamState is StreamState.Live && streamState.cameraId == camera.id
     val isThisCameraError = streamState is StreamState.Error && streamState.cameraId == camera.id
+    // Once video is playing, letterbox bars must be black; the last frame would look like more video.
+    val isShowingVideo = isThisCameraLive && (streamState as StreamState.Live).firstFrameMs != null
+    val blackBackground = darkBackdrop || isShowingVideo
 
     LaunchedEffect(isThisCameraLive, fillScreen) {
         if (!isThisCameraLive || !fillScreen) {
@@ -108,12 +111,12 @@ fun LiveVideoSurface(
 
     Box(
         modifier = modifier.background(
-            if (darkBackdrop) Color.Black else MaterialTheme.colorScheme.surfaceContainerHighest,
+            if (blackBackground) Color.Black else MaterialTheme.colorScheme.surfaceContainerHighest,
         ),
         contentAlignment = Alignment.Center,
     ) {
-        // Stays underneath live video until the first frame paints over it.
-        if (!darkBackdrop) {
+        // Shown only while the stream starts; live video replaces it.
+        if (!blackBackground) {
             StandbyBackdrop(snapshot = snapshot)
         }
         when {

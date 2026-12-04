@@ -329,7 +329,17 @@ if ('Push' -in $Check) {
     else {
         foreach ($entry in $entries) {
             $payload = Get-PropertyValue -InputObject $entry -Name 'jsonPayload'
-            $message = if ($payload) { "$(Get-PropertyValue -InputObject $payload -Name 'message') $((Get-PropertyValue -InputObject $payload -Name 'deviceId'))" } else { Get-PropertyValue -InputObject $entry -Name 'textPayload' }
+            $message = if ($payload) {
+                $text = "$(Get-PropertyValue -InputObject $payload -Name 'message') $(Get-PropertyValue -InputObject $payload -Name 'deviceId')"
+                $age = Get-PropertyValue -InputObject $payload -Name 'receivedAgeMs'
+                if ($null -ne $age) {
+                    $text += " (arrived $age ms after the ring, sent to $(Get-PropertyValue -InputObject $payload -Name 'tokens') phone(s) in $(Get-PropertyValue -InputObject $payload -Name 'handledMs') ms)"
+                }
+                $text
+            }
+            else {
+                Get-PropertyValue -InputObject $entry -Name 'textPayload'
+            }
             [pscustomobject]@{ Time = $entry.timestamp; Severity = $entry.severity; Message = $message }
         }
         $failures = @($entries | Where-Object { $_.severity -in 'ERROR', 'CRITICAL' })

@@ -169,6 +169,10 @@ function createRelayHandler({
       const failures = batchResult.responses.filter((r) => !r.success);
       log(failures.length > 0 ? "WARNING" : "INFO", "Chime relayed", {
         deviceId: chime.deviceId,
+        // How long the event took to reach the relay, and how long the relay took to send it.
+        // Together with the phone's own timing, these locate delay in an alert.
+        receivedAgeMs: nowMs - chime.timestampMs,
+        handledMs: nowFn() - nowMs,
         tokens: tokens.length,
         successCount: tokens.length - failures.length,
         failureCount: failures.length,
