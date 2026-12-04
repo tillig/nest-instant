@@ -1481,6 +1481,8 @@ class NestInstantViewModel(
 
     override fun onCleared() {
         pushSyncJob?.cancel()
+        priorityWaitJob?.cancel()
+        snapshotJobs.values.forEach { it.cancel() }
         rateLimitRetryJobs.values.forEach { it.cancel() }
         startupTimeoutJobs.values.forEach { it.cancel() }
         extendJobs.values.forEach { it.cancel() }
