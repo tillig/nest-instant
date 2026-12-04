@@ -12,8 +12,7 @@
     <string name="cd_pin_doorbell">Pin camera to top</string>
     <string name="cd_unpin_camera">Unpin camera from top</string>
     <string name="cd_zoom_fill">Switch between full picture and zoomed fill</string>
-    <string name="cd_snapshot_hero">Modern architectural porch with smart doorbell</string>
-    <string name="cd_standby_viewfinder">Camera standby viewfinder</string>
+    <string name="cd_last_frame">Last frame from this camera</string>
     <string name="cd_reconnect">Reconnect live stream</string>
     <string name="notif_channel_doorbell_name">Doorbell Rings</string>
     <string name="notif_channel_doorbell_desc">High-priority alerts when someone rings your Nest Doorbell</string>

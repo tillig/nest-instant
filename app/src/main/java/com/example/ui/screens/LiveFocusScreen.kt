@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -86,6 +85,7 @@ fun LiveFocusScreen(
     onEnterPip: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onSnapshotCaptured: (String, ByteArray) -> Unit = { _, _ -> },
 ) {
     BackHandler(onBack = onBack)
 
@@ -137,6 +137,8 @@ fun LiveFocusScreen(
                 onCanPanChanged = { canPanVideo = it },
                 onFirstWebRtcFrame = onFirstWebRtcFrame,
                 onRetryStream = { onReconnectCamera(activeCamera) },
+                snapshot = uiState.snapshots[activeCamera.id],
+                onSnapshotCaptured = { onSnapshotCaptured(activeCamera.id, it) },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -205,7 +207,7 @@ fun LiveFocusScreen(
                         if (live != null && live.cameraId == activeCamera?.id) {
                             Surface(
                                 color = Color.Black.copy(alpha = 0.65f),
-                                shape = RoundedCornerShape(999.dp),
+                                shape = MaterialTheme.shapes.small,
                                 modifier = Modifier.testTag("focus_live_pill"),
                             ) {
                                 Row(
@@ -216,14 +218,14 @@ fun LiveFocusScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(8.dp)
-                                            .background(MaterialTheme.colorScheme.tertiary, CircleShape),
+                                            .background(Color(0xFFE53935), CircleShape),
                                     )
                                     val pillText = if (uiState.preferences.showStreamingDiagnostics) {
                                         val ttff = live.firstFrameMs?.let { "${it}ms" } ?: "${live.signalingMs}ms"
-                                        val proto = if (live.protocol == StreamProtocol.WEB_RTC) "WEBRTC" else "RTSP"
+                                        val proto = if (live.protocol == StreamProtocol.WEB_RTC) "WebRTC" else "RTSP"
                                         "$proto · $ttff"
                                     } else {
-                                        "LIVE"
+                                        "Live"
                                     }
                                     Text(
                                         text = pillText,
@@ -250,8 +252,8 @@ fun LiveFocusScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         containerColor = Color.Black.copy(alpha = 0.55f),
                                         labelColor = Color.White,
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                        selectedContainerColor = Color.White,
+                                        selectedLabelColor = Color.Black,
                                     ),
                                     modifier = Modifier.testTag("focus_switch_${cam.id}"),
                                 )
@@ -261,7 +263,7 @@ fun LiveFocusScreen(
                     if (fillScreen && canPanVideo) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(999.dp),
+                            shape = MaterialTheme.shapes.small,
                             modifier = Modifier.testTag("focus_pan_hint"),
                         ) {
                             Text(
@@ -332,8 +334,8 @@ fun LiveFocusScreen(
                                 }
                             },
                             colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (micActive) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.16f),
-                                contentColor = if (micActive) MaterialTheme.colorScheme.onSecondary else Color.White,
+                                containerColor = if (micActive) Color.White else Color.White.copy(alpha = 0.16f),
+                                contentColor = if (micActive) Color.Black else Color.White,
                             ),
                             modifier = Modifier
                                 .size(56.dp)
@@ -350,8 +352,8 @@ fun LiveFocusScreen(
                         onClick = { fillScreen = !fillScreen },
                         enabled = isThisLive,
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (fillScreen) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
-                            contentColor = if (fillScreen) MaterialTheme.colorScheme.onPrimary else Color.White,
+                            containerColor = if (fillScreen) Color.White else Color.White.copy(alpha = 0.16f),
+                            contentColor = if (fillScreen) Color.Black else Color.White,
                         ),
                         modifier = Modifier
                             .size(50.dp)

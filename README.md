@@ -25,6 +25,7 @@
   - Long-press the NestInstant app icon on your Android launcher and drag **Instant Doorbell Feed** to your home screen for one-tap instant access to your pinned doorbell.
 - **Instant Doorbell Push Notifications (Even When App Is Closed)**:
   - Powered by Google Cloud Pub/Sub + a lightweight Cloud Run relay + Firebase Cloud Messaging (FCM), NestInstant wakes up reliably—even when the app is closed—to post high-priority doorbell alerts with the doorbell's name, an attached snapshot image (on supported doorbell models), and one-tap deep linking straight into that doorbell's live stream.
+- **Last-Frame Previews**: While a camera connects, its tile shows the last frame it streamed, so you see the scene before live video arrives.
 - **Camera Status Indicators**: Displays battery percentage and charging status on battery-powered models, plus clear offline overlays when a camera is unreachable.
 
 ---
@@ -74,13 +75,13 @@
 
 ### Settings & Notifications
 
-Tap the **gear icon** in the top-right corner of the dashboard to open **Streaming & Account**:
+Tap the **gear icon** in the top-right corner of the dashboard to open **Settings**:
 
 - **Prefer WebRTC over RTSP**: Keep enabled for the fastest startup on modern Nest cameras; disable to force RTSP on compatible legacy models.
 - **Mute audio on start**: Starts streams muted so checking a camera doesn't unexpectedly play loud audio or cause mic feedback.
 - **RTSP playback buffer**: Choose between `100 ms` (lowest latency), `150 ms` (balanced), or `400 ms` (extra stability on weaker Wi-Fi) for legacy RTSP cameras.
 - **Doorbell Notifications**:
-  - Tap **Enable Doorbell Notifications** (Android 13+) or **Notification Settings** to open Android's notification channel controls (`Doorbell Rings`) and customize sound, vibration, or lock-screen behavior.
+  - Tap **Allow notifications** (Android 13+) or **Notification Settings** to open Android's notification channel controls (`Doorbell Rings`) and customize sound, vibration, or lock-screen behavior.
   - Toggle **Doorbell ring alerts** to enable or pause instant background doorbell push notifications on this phone. The section shows whether this phone is registered for alerts and, if not, why.
 - **Show streaming diagnostics**: Displays protocol tags (`WebRTC` / `RTSP`) and handshake/first-frame latency metrics on camera cards.
 

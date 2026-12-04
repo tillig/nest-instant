@@ -40,6 +40,7 @@ import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -48,12 +49,39 @@ data class WebRtcOfferSession(
     val offerSdp: String,
 )
 
-/** Fires once on the first decoded frame. Stays attached until the session is disposed. */
-private class FirstFrameSink(private val onFirstFrame: () -> Unit) : VideoSink {
+/**
+ * Watches every decoded frame, on screen or not: reports the first one, and hands the next one to
+ * a pending snapshot request. Stays attached until the session is disposed.
+ */
+private class SessionFrameSink(
+    private val scope: CoroutineScope,
+    private val onFirstFrame: () -> Unit,
+) : VideoSink {
     private val fired = AtomicBoolean(false)
+    private val pendingSnapshot = AtomicReference<CompletableDeferred<ByteArray?>?>(null)
 
     override fun onFrame(frame: VideoFrame) {
         if (fired.compareAndSet(false, true)) onFirstFrame()
+        val request = pendingSnapshot.getAndSet(null) ?: return
+        // This runs on the decoder thread, so keep the frame alive and encode elsewhere.
+        frame.retain()
+        scope.launch {
+            try {
+                request.complete(runCatching { FrameSnapshot.encodeJpeg(frame) }.getOrNull())
+            } finally {
+                frame.release()
+            }
+        }
+    }
+
+    fun requestSnapshot(): CompletableDeferred<ByteArray?> {
+        val request = CompletableDeferred<ByteArray?>()
+        pendingSnapshot.getAndSet(request)?.complete(null)
+        return request
+    }
+
+    fun cancel() {
+        pendingSnapshot.getAndSet(null)?.complete(null)
     }
 }
 
@@ -72,7 +100,7 @@ class WebRtcEngine(private val appContext: Context) {
         var peerConnection: PeerConnection? = null
         var dataChannel: DataChannel? = null
         var remoteVideoTrack: VideoTrack? = null
-        var firstFrameSink: VideoSink? = null
+        var frameSink: SessionFrameSink? = null
         var remoteAudioTrack: AudioTrack? = null
         var localAudioSource: AudioSource? = null
         var localAudioTrack: AudioTrack? = null
@@ -215,8 +243,8 @@ class WebRtcEngine(private val appContext: Context) {
                                     }
                                     // Report the first decoded frame even when no renderer is on
                                     // screen, such as a grid tile scrolled out of view.
-                                    val sink = FirstFrameSink { onFirstFrameDecoded(token) }
-                                    session.firstFrameSink = sink
+                                    val sink = SessionFrameSink(scope) { onFirstFrameDecoded(token) }
+                                    session.frameSink = sink
                                     runCatching { track.addSink(sink) }
                                 }
                                 is AudioTrack -> {
@@ -446,6 +474,17 @@ class WebRtcEngine(private val appContext: Context) {
         }
     }
 
+    /**
+     * Returns the camera's next decoded frame as a small JPEG, or null if the session has no video
+     * yet or ends first.
+     */
+    suspend fun captureSnapshot(cameraId: String, timeoutMs: Long = 2_000L): ByteArray? {
+        val session = sessions[cameraId] ?: return null
+        val sink = synchronized(session.lock) { if (session.closed) null else session.frameSink } ?: return null
+        val request = sink.requestSnapshot()
+        return withTimeoutOrNull(timeoutMs) { request.await() }
+    }
+
     fun setRemoteAudioMuted(cameraId: String, muted: Boolean) {
         val session = sessions[cameraId] ?: return
         synchronized(session.lock) {
@@ -501,9 +540,10 @@ class WebRtcEngine(private val appContext: Context) {
                 session.attachedRenderers.forEach { renderer ->
                     runCatching { videoTrack.removeSink(renderer) }
                 }
-                session.firstFrameSink?.let { sink -> runCatching { videoTrack.removeSink(sink) } }
+                session.frameSink?.let { sink -> runCatching { videoTrack.removeSink(sink) } }
             }
-            session.firstFrameSink = null
+            session.frameSink?.cancel()
+            session.frameSink = null
             session.attachedRenderers.clear()
             session.remoteVideoTrack = null
             session.remoteAudioTrack = null
