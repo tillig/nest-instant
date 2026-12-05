@@ -130,6 +130,11 @@ class NestInstantViewModel(
     private val rateLimitRetryCounts = ConcurrentHashMap<String, Int>()
     private val startTimestamps = ConcurrentHashMap<String, Long>()
     private val earlyFirstFrames = ConcurrentHashMap<String, Long>()
+
+    // SDM rate-limits stream commands per user across every camera, so a 429 on one camera means
+    // the others will be refused too. Until this time, no camera sends a stream command.
+    @Volatile
+    private var rateLimitedUntilElapsedMs = 0L
     private val snapshotJobs = ConcurrentHashMap<String, Job>()
     private val requestedSnapshots = ConcurrentHashMap.newKeySet<String>()
 
@@ -656,6 +661,12 @@ class NestInstantViewModel(
                 updateCameraStreamState(camera.id, StreamState.Idle)
                 return@launch
             }
+            val cooldownMs = rateLimitedUntilElapsedMs - SystemClock.elapsedRealtime()
+            if (cooldownMs > 0L) {
+                DiagnosticLog.log("Stream", "${camera.id} waiting $cooldownMs ms for the SDM rate limit")
+                delay(cooldownMs)
+                if (!isAppInForeground) return@launch
+            }
             DiagnosticLog.log(
                 "Stream",
                 "${camera.id} starting ${protocol.name}${if (silentRetry) " (retry)" else ""}",
@@ -1026,6 +1037,10 @@ class NestInstantViewModel(
                     0L
                 }
                 val delayMs = maxOf(baseBackoffMs, headerRetryMs ?: 0L) + jitterMs
+                if (isRateLimited) {
+                    val until = SystemClock.elapsedRealtime() + delayMs
+                    if (until > rateLimitedUntilElapsedMs) rateLimitedUntilElapsedMs = until
+                }
 
                 val startedAt = SystemClock.elapsedRealtime()
                 startTimestamps[camera.id] = startedAt
@@ -1089,8 +1104,16 @@ class NestInstantViewModel(
             val totalTtff = (now - start).coerceAtLeast(current.signalingMs)
             updateCameraStreamState(cameraId, current.copy(firstFrameMs = totalTtff))
             DiagnosticLog.log("Stream", "$cameraId first frame at $totalTtff ms (${current.protocol.name})")
-            viewModelScope.launch(Dispatchers.IO) {
-                cameraRepository.recordMeasuredLatency(cameraId, totalTtff)
+            viewModelScope.launch(ioDispatcher) {
+                // A diagnostic figure; sign-out can clear the cache mid-write, and that must not
+                // crash the app.
+                try {
+                    cameraRepository.recordMeasuredLatency(cameraId, totalTtff)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    DiagnosticLog.log("Stream", "$cameraId latency not saved: ${e.javaClass.simpleName}")
+                }
             }
             if (current.protocol == StreamProtocol.WEB_RTC) {
                 scheduleWebRtcSnapshots(cameraId)
@@ -1513,7 +1536,9 @@ class NestInstantViewModel(
         // normal startup. The diagnostics overlay shows each camera's measured time to first frame.
         private const val DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS = 15_000L
         private const val DEFAULT_STREAM_STAGGER_MS = 250L
-        private const val DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 1_500L
+        // SDM documents per-minute command quotas, so seconds-long backoff only spends more of
+        // the quota; wait long enough for it to recover.
+        private const val DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 5_000L
         private const val MAX_STREAM_AUTO_RETRIES = 2
         private const val MAX_RATE_LIMIT_RETRIES = 3
         private const val SNAPSHOT_FIRST_DELAY_MS = 2_000L

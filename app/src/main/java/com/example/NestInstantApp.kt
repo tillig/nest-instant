@@ -34,6 +34,7 @@ class NestInstantApp : Application() {
         super.onCreate()
         DiagnosticLog.initialize(this)
         DiagnosticLog.log("App", "Process started")
+        com.example.notifications.DoorbellAlertDeduplicator.initialize(this)
         if (FirebaseApp.getApps(this).isEmpty()) {
             runCatching { FirebaseApp.initializeApp(this) }
         }

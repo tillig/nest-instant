@@ -71,10 +71,18 @@ function parseDoorbellChimePushBody(pushBody, nowMs = Date.now()) {
     }
   }
 
+  // Device Access resends a chime in every update to its event thread (STARTED, UPDATED,
+  // ENDED), each as a new Pub/Sub message with a new eventId. The thread and session IDs stay
+  // the same, so they identify the ring.
+  const threadId = typeof root.eventThreadId === "string" ? root.eventThreadId.trim() : "";
+  const sessionId = typeof chimeObj.eventSessionId === "string" ? chimeObj.eventSessionId.trim() : "";
+
   return {
     deviceId,
     resourceName,
     eventId,
+    threadId,
+    sessionId,
     timestampMs,
     messageId: typeof message.messageId === "string" ? message.messageId : "",
   };

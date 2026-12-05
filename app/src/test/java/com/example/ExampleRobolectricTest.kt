@@ -1688,6 +1688,26 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `doorbellAlertDeduplicator remembers a ring across process restarts and forgets it later`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dedup = com.example.notifications.DoorbellAlertDeduplicator
+        dedup.initialize(context)
+        dedup.clearForTest()
+        val nowMs = 1_750_000_000_000L
+
+        assertTrue(dedup.markIfNew("door-1:thread-7", nowMs))
+
+        // Each push usually runs in a new process, which starts with an empty memory.
+        val field = dedup.javaClass.getDeclaredField("seenKeys").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(dedup) as MutableMap<String, Long>).clear()
+        dedup.initialize(context)
+
+        assertFalse("A later update to the same ring must not alert again", dedup.markIfNew("door-1:thread-7", nowMs + 60_000L))
+        assertTrue("A ring long after is a new alert", dedup.markIfNew("door-1:thread-7", nowMs + 20 * 60_000L))
+    }
+
+    @Test
     fun `fetchDoorbellEventSnapshot calls GenerateImage and decodes snapshot bitmap`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
@@ -3133,6 +3153,125 @@ class ExampleRobolectricTest {
             vm.onFirstVideoFrameRendered("door")
             idleUntil { "yard" in rtspCalls }
             assertEquals("Other cameras follow once the doorbell has video", listOf("door", "yard"), rtspCalls.toList())
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a 429 on one camera holds back stream commands for every camera`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(AuthSession("tok", "ref", System.currentTimeMillis() + 3_600_000L))
+        prefsStore.updatePreferWebRtc(false)
+        val calls = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Long>>())
+        val sdmApi = object : SdmApiService {
+            override suspend fun listDevices(bearerToken: String, projectId: String) = SdmDevicesResponse(
+                devices = listOf("cam-a", "cam-b").map { id ->
+                    SdmDeviceDto(
+                        name = "enterprises/p/devices/$id",
+                        type = "sdm.devices.types.CAMERA",
+                        traits = mapOf(
+                            "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                        ),
+                    )
+                }
+            )
+
+            override suspend fun executeCommand(
+                bearerToken: String,
+                projectId: String,
+                deviceId: String,
+                body: ExecuteCommandRequest,
+            ): ExecuteCommandResponse {
+                if (!body.command.endsWith("GenerateRtspStream")) return ExecuteCommandResponse()
+                calls.add(deviceId to System.currentTimeMillis())
+                // The first command of all is refused, as SDM does once the user's quota is spent.
+                if (calls.size == 1) {
+                    throw HttpException(
+                        Response.error<ExecuteCommandResponse>(429, "Rate limited".toResponseBody("text/plain".toMediaType()))
+                    )
+                }
+                return ExecuteCommandResponse(
+                    results = mapOf(
+                        "streamUrls" to mapOf("rtspUrl" to "rtsps://stream.example/$deviceId"),
+                        "streamExtensionToken" to "ext-$deviceId",
+                        "expiresAt" to "2099-01-01T00:00:00.000Z",
+                    )
+                )
+            }
+        }
+        val createdPlayers = java.util.Collections.synchronizedList(mutableListOf<androidx.media3.exoplayer.ExoPlayer>())
+        val rtspManager = object : RtspPlayerManager(context) {
+            override fun playStreamUrl(
+                cameraId: String,
+                streamUrl: String,
+                bufferMs: Int,
+                muteAudioOnStart: Boolean,
+                onFirstFrameRendered: () -> Unit,
+                onStreamError: (String) -> Unit,
+            ): androidx.media3.exoplayer.ExoPlayer =
+                androidx.media3.exoplayer.ExoPlayer.Builder(context).build().also { createdPlayers.add(it) }
+
+            override fun release() {
+                synchronized(createdPlayers) {
+                    createdPlayers.forEach { runCatching { it.release() } }
+                    createdPlayers.clear()
+                }
+                super.release()
+            }
+        }
+        val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok")
+            }
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    streamFirstFrameTimeoutMs = 0L,
+                    // Long enough that the second camera starts during the cooldown.
+                    streamStaggerMs = 50L,
+                    rateLimitBaseDelayMs = 600L,
+                )
+            }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline &&
+                listOf("cam-a", "cam-b").any { vm.uiState.value.streamStateFor(it) !is StreamState.Live }
+            ) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(20))
+                Thread.sleep(10)
+            }
+
+            assertTrue("Both cameras recover: $calls", listOf("cam-a", "cam-b").all { vm.uiState.value.streamStateFor(it) is StreamState.Live })
+            val (refusedCamera, refusedAt) = calls.first()
+            val other = calls.first { it.first != refusedCamera }
+            assertTrue(
+                "The other camera must wait out the cooldown, not hit the quota again (${other.second - refusedAt} ms)",
+                other.second - refusedAt >= 500L,
+            )
+            assertEquals("No camera is refused twice", 3, calls.size)
         } finally {
             vmStore.clear()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())

@@ -59,6 +59,7 @@ private class SessionFrameSink(
     private val onFirstFrame: () -> Unit,
 ) : VideoSink {
     private val fired = AtomicBoolean(false)
+    val hasFirstFrame: Boolean get() = fired.get()
     private val pendingSnapshot = AtomicReference<CompletableDeferred<ByteArray?>?>(null)
 
     override fun onFrame(frame: VideoFrame) {
@@ -213,6 +214,13 @@ class WebRtcEngine(private val appContext: Context) {
                             PeerConnection.IceConnectionState.COMPLETED -> onIceConnected(token)
                             PeerConnection.IceConnectionState.FAILED ->
                                 onConnectionFailed(token, "Live video connection dropped.")
+                            // Before the first frame, a drop means the camera never sent video;
+                            // waiting for the startup timeout only adds seconds. After it, ICE often
+                            // recovers on its own, so leave it to FAILED.
+                            PeerConnection.IceConnectionState.DISCONNECTED ->
+                                if (session.frameSink?.hasFirstFrame != true) {
+                                    onConnectionFailed(token, "Camera connected but sent no video.")
+                                }
                             else -> Unit
                         }
                     }
