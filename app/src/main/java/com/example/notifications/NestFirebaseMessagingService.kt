@@ -97,22 +97,26 @@ class NestFirebaseMessagingService : FirebaseMessagingService() {
                 return dropped("duplicate ${event.dedupKey}")
             }
 
+            // Alert first: the snapshot takes a round trip to SDM, and many doorbells never
+            // provide one, so waiting for it only delays the alert.
+            notifyFn(ownedCamera.displayName, ownedCamera.id, null)
+            DiagnosticLog.log("Push", "Notification posted for ${ownedCamera.id}")
+
             val canCaptureSnapshot = ownedCamera.supportsEventImage ||
                 ownedCamera.supportedProtocols.contains(StreamProtocol.RTSP)
             val eventId = event.eventId
-            val snapshot = if (eventId != null && canCaptureSnapshot) {
-                withTimeoutOrNull(snapshotTimeoutMs) {
+            if (eventId != null && canCaptureSnapshot) {
+                val snapshot = withTimeoutOrNull(snapshotTimeoutMs) {
                     cameraRepository.fetchDoorbellEventSnapshot(
                         deviceId = event.deviceId,
                         eventId = eventId,
                     ).getOrNull()
                 }
-            } else {
-                null
+                if (snapshot != null) {
+                    notifyFn(ownedCamera.displayName, ownedCamera.id, snapshot)
+                    DiagnosticLog.log("Push", "Snapshot added to the notification for ${ownedCamera.id}")
+                }
             }
-
-            notifyFn(ownedCamera.displayName, ownedCamera.id, snapshot)
-            DiagnosticLog.log("Push", "Notification posted for ${ownedCamera.id}${if (snapshot != null) " with snapshot" else ""}")
             return true
         }
 
