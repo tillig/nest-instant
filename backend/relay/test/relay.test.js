@@ -193,7 +193,7 @@ test("POST /pubsub-push fans out high-priority data FCM only to enabled owners a
     deviceId: "door-front-99",
     eventId: "evt-live-99",
     timestampMs: String(Date.parse("2026-12-02T20:00:00.000Z")),
-    dedupKey: "pubsub-msg-99",
+    dedupKey: "door-front-99:pubsub-msg-99",
   });
   assert.deepEqual(deletedDocIds, ["doc3"]);
   assert.equal(sentPayload.android.ttl, 120_000);
@@ -248,4 +248,48 @@ test("POST /pubsub-push logs a warning when no phone is registered for the doorb
     deviceId: "door-unregistered",
     registrations: 0,
   }]);
+});
+
+test("POST /pubsub-push gives every message in one event thread the same dedup key", async () => {
+  const sent = [];
+  const nowMs = Date.parse("2026-12-02T20:00:05.000Z");
+  const handler = createRelayHandler({
+    nowFn: () => nowMs,
+    log: () => {},
+    db: {
+      collection() {
+        return {
+          where() {
+            return {
+              async get() {
+                return { docs: [{ data: () => ({ fcmToken: "tok", alertsEnabled: true }), ref: {} }] };
+              },
+            };
+          },
+        };
+      },
+    },
+    messaging: {
+      async sendEachForMulticast(msg) {
+        sent.push(msg.data.dedupKey);
+        return { responses: [{ success: true }] };
+      },
+    },
+  });
+
+  for (const [state, eventId, messageId] of [["STARTED", "e1", "m1"], ["UPDATED", "e2", "m2"], ["ENDED", "e3", "m3"]]) {
+    const body = makePushBody({
+      eventId,
+      timestamp: "2026-12-02T20:00:00.000Z",
+      eventThreadId: "thread-7",
+      eventThreadState: state,
+      resourceUpdate: {
+        name: "enterprises/p1/devices/door-1",
+        events: { "sdm.devices.events.DoorbellChime.Chime": { eventId, eventSessionId: "session-7" } },
+      },
+    }, messageId);
+    await handler(createMockReq("POST", "/pubsub-push", body), createMockRes());
+  }
+
+  assert.deepEqual(sent, ["door-1:thread-7", "door-1:thread-7", "door-1:thread-7"]);
 });

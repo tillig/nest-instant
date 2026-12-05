@@ -55,6 +55,12 @@ function structuredLog(severity, message, fields = {}) {
   console.log(JSON.stringify({ severity, message, ...fields }));
 }
 
+// One key per ring, so the phone shows one notification however many thread updates arrive.
+function dedupKeyFor(chime) {
+  const ring = chime.threadId || chime.sessionId || chime.messageId || chime.eventId || String(chime.timestampMs);
+  return `${chime.deviceId}:${ring}`;
+}
+
 function createRelayHandler({
   db,
   messaging,
@@ -137,7 +143,7 @@ function createRelayHandler({
           deviceId: chime.deviceId,
           eventId: chime.eventId,
           timestampMs: String(chime.timestampMs),
-          dedupKey: chime.messageId || chime.eventId || `${chime.deviceId}-${chime.timestampMs}`,
+          dedupKey: dedupKeyFor(chime),
         },
         android: {
           priority: "high",
