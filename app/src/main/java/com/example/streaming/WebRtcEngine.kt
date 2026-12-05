@@ -87,7 +87,7 @@ private class SessionFrameSink(
     }
 }
 
-class WebRtcEngine(private val appContext: Context) {
+open class WebRtcEngine(private val appContext: Context) {
 
     private class CameraWebRtcSession(
         val cameraId: String,
@@ -166,7 +166,7 @@ class WebRtcEngine(private val appContext: Context) {
         }
     }
 
-    suspend fun createOfferSdp(
+    open suspend fun createOfferSdp(
         cameraId: String,
         muteAudioOnStart: Boolean,
         includeLocalMic: Boolean = false,
@@ -381,7 +381,7 @@ class WebRtcEngine(private val appContext: Context) {
         }
     }
 
-    suspend fun applyAnswerSdp(
+    open suspend fun applyAnswerSdp(
         cameraId: String,
         sessionToken: Long,
         answerSdp: String,

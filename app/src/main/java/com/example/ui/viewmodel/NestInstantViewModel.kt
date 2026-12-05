@@ -104,6 +104,7 @@ class NestInstantViewModel(
     private val pushRegistrar: PushRegistrar = NoOpPushRegistrar,
     private val snapshotStore: CameraSnapshotStore? = null,
     private val streamFirstFrameTimeoutMs: Long = DEFAULT_STREAM_FIRST_FRAME_TIMEOUT_MS,
+    private val connectedNoVideoTimeoutMs: Long = DEFAULT_CONNECTED_NO_VIDEO_TIMEOUT_MS,
     private val streamStaggerMs: Long = DEFAULT_STREAM_STAGGER_MS,
     private val rateLimitBaseDelayMs: Long = DEFAULT_RATE_LIMIT_BASE_DELAY_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -794,9 +795,11 @@ class NestInstantViewModel(
                 includeLocalMic = includeLocalMic,
                 onIceConnected = { token ->
                     DiagnosticLog.log("Stream", "${camera.id} connected at ${SystemClock.elapsedRealtime() - startElapsed} ms")
+                    // Only video resets retryCounts. A camera that connects and stays silent
+                    // would otherwise retry forever, past SDM's per-device command limit.
                     if (activeSessionTokens[camera.id] == token) {
-                        retryCounts[camera.id] = 0
                         rateLimitRetryCounts[camera.id] = 0
+                        scheduleNoVideoWatchdog(camera, token)
                     }
                 },
                 onConnectionFailed = { token, reason ->
@@ -874,6 +877,21 @@ class NestInstantViewModel(
                 fallbackMessage = "Unable to connect live stream.",
             )
         }
+    }
+
+    // Replaces the startup watchdog, so everything that cancels that cancels this too.
+    private fun scheduleNoVideoWatchdog(camera: NestCamera, sessionToken: Long) {
+        if (connectedNoVideoTimeoutMs <= 0L) return
+        val job = viewModelScope.launch {
+            delay(connectedNoVideoTimeoutMs)
+            startupTimeoutJobs.remove(camera.id, coroutineContext[Job])
+            if (activeSessionTokens[camera.id] != sessionToken) return@launch
+            val state = _uiState.value.streamStateFor(camera.id)
+            if ((state as? StreamState.Live)?.firstFrameMs != null || earlyFirstFrames.containsKey(camera.id)) return@launch
+            webRtcEngine.closeSessionIfMatch(camera.id, sessionToken)
+            handleWebRtcDrop(camera, sessionToken, "Camera connected but sent no video.")
+        }
+        startupTimeoutJobs.put(camera.id, job)?.cancel()
     }
 
     private fun handleWebRtcDrop(
@@ -1545,7 +1563,14 @@ class NestInstantViewModel(
         // SDM documents per-minute command quotas, so seconds-long backoff only spends more of
         // the quota; wait long enough for it to recover.
         private const val DEFAULT_RATE_LIMIT_BASE_DELAY_MS = 5_000L
-        private const val MAX_STREAM_AUTO_RETRIES = 2
+
+        // A working camera sends video within about 1 s of connecting; the slowest of 63 starts
+        // in a day's diagnostic log took 4.2 s. A silent camera took 6 to 10 s to hang up.
+        private const val DEFAULT_CONNECTED_NO_VIDEO_TIMEOUT_MS = 5_000L
+
+        // Five tries fill SDM's limit of 5 commands a minute per device:
+        // https://developers.google.com/nest/device-access/project/limits
+        private const val MAX_STREAM_AUTO_RETRIES = 4
         private const val MAX_RATE_LIMIT_RETRIES = 3
         private const val SNAPSHOT_FIRST_DELAY_MS = 2_000L
 
