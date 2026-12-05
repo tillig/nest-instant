@@ -1104,8 +1104,16 @@ class NestInstantViewModel(
             val totalTtff = (now - start).coerceAtLeast(current.signalingMs)
             updateCameraStreamState(cameraId, current.copy(firstFrameMs = totalTtff))
             DiagnosticLog.log("Stream", "$cameraId first frame at $totalTtff ms (${current.protocol.name})")
-            viewModelScope.launch(Dispatchers.IO) {
-                cameraRepository.recordMeasuredLatency(cameraId, totalTtff)
+            viewModelScope.launch(ioDispatcher) {
+                // A diagnostic figure; sign-out can clear the cache mid-write, and that must not
+                // crash the app.
+                try {
+                    cameraRepository.recordMeasuredLatency(cameraId, totalTtff)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    DiagnosticLog.log("Stream", "$cameraId latency not saved: ${e.javaClass.simpleName}")
+                }
             }
             if (current.protocol == StreamProtocol.WEB_RTC) {
                 scheduleWebRtcSnapshots(cameraId)
