@@ -1377,7 +1377,7 @@ class ExampleRobolectricTest {
             val finalState = vm.uiState.value.streamStateFor("door-1")
             assertTrue("Expected StreamState.Error after watchdog retries, got $finalState", finalState is StreamState.Error)
             assertTrue((finalState as StreamState.Error).message.contains("did not start"))
-            assertEquals(3, generateCalls)
+            assertEquals(5, generateCalls)
         } finally {
             vmStore.clear()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
@@ -3392,6 +3392,112 @@ class ExampleRobolectricTest {
                 .idleFor(java.time.Duration.ofMillis(25))
             rtspManager.release()
             webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a camera that connects but sends no video is retried soon, a bounded number of times`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(AuthSession("tok", "ref", System.currentTimeMillis() + 3_600_000L))
+        val generated = java.util.concurrent.atomic.AtomicInteger()
+        val sdmApi = object : SdmApiService {
+            override suspend fun listDevices(bearerToken: String, projectId: String) = SdmDevicesResponse(
+                devices = listOf(
+                    SdmDeviceDto(
+                        name = "enterprises/p/devices/door",
+                        type = "sdm.devices.types.DOORBELL",
+                        traits = mapOf(
+                            "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("WEB_RTC")),
+                        ),
+                    )
+                )
+            )
+
+            override suspend fun executeCommand(
+                bearerToken: String,
+                projectId: String,
+                deviceId: String,
+                body: ExecuteCommandRequest,
+            ): ExecuteCommandResponse {
+                if (!body.command.endsWith("GenerateWebRtcStream")) return ExecuteCommandResponse()
+                val n = generated.incrementAndGet()
+                return ExecuteCommandResponse(
+                    results = mapOf(
+                        "answerSdp" to "v=0\r\n",
+                        "mediaSessionId" to "media-$n",
+                        "expiresAt" to "2099-01-01T00:00:00.000Z",
+                    )
+                )
+            }
+        }
+        // Every session connects and never sends a frame, as the doorbell did after a ring.
+        val webRtcEngine = object : WebRtcEngine(context) {
+            private val tokens = java.util.concurrent.atomic.AtomicLong()
+            private val onConnected = java.util.concurrent.ConcurrentHashMap<Long, (Long) -> Unit>()
+
+            override suspend fun createOfferSdp(
+                cameraId: String,
+                muteAudioOnStart: Boolean,
+                includeLocalMic: Boolean,
+                onIceConnected: (sessionToken: Long) -> Unit,
+                onConnectionFailed: (sessionToken: Long, reason: String) -> Unit,
+                onFirstFrameDecoded: (sessionToken: Long) -> Unit,
+            ): com.example.streaming.WebRtcOfferSession {
+                val token = tokens.incrementAndGet()
+                onConnected[token] = onIceConnected
+                return com.example.streaming.WebRtcOfferSession(token, "v=0\r\n")
+            }
+
+            override suspend fun applyAnswerSdp(cameraId: String, sessionToken: Long, answerSdp: String) {
+                onConnected.remove(sessionToken)?.invoke(sessionToken)
+            }
+        }
+        val rtspManager = RtspPlayerManager(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok")
+            }
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    // Long enough that only the connected-without-video timeout can act.
+                    streamFirstFrameTimeoutMs = 60_000L,
+                    connectedNoVideoTimeoutMs = 100L,
+                )
+            }
+            val deadline = System.currentTimeMillis() + 8_000L
+            while (System.currentTimeMillis() < deadline && vm.uiState.value.streamStateFor("door") !is StreamState.Error) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(20))
+                Thread.sleep(10)
+            }
+
+            val state = vm.uiState.value.streamStateFor("door")
+            assertTrue("A silent camera should be retried, then give up: $state", state is StreamState.Error)
+            assertTrue((state as StreamState.Error).message.contains("sent no video"))
+            assertEquals("Connecting must not reset the retry budget", 5, generated.get())
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
             db.close()
         }
     }
