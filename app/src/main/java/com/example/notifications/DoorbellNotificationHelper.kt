@@ -89,6 +89,11 @@ object DoorbellNotificationHelper {
         }
     }
 
+    private fun isShowing(context: Context, notificationId: Int): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        return manager.activeNotifications.any { it.id == notificationId }
+    }
+
     fun showDoorbellRingNotification(
         context: Context,
         cameraName: String,
@@ -100,6 +105,9 @@ object DoorbellNotificationHelper {
         if (!areNotificationsEnabled(context)) return false
 
         val notificationId = NOTIFICATION_ID_DOORBELL + ((cameraId?.hashCode() ?: 0) and 0x0FFF)
+        // A snapshot only enriches a notification still on screen; once the user has tapped or
+        // dismissed it, reposting would bring it back.
+        if (snapshotBitmap != null && !isShowing(context, notificationId)) return false
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_INSTANT_DOORBELL
             if (!cameraId.isNullOrBlank()) {
@@ -130,6 +138,9 @@ object DoorbellNotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
+            // Adding the snapshot reposts the same notification; it must not ring a second time.
+            // A fresh ring posts without a snapshot first, so it still alerts.
+            .setOnlyAlertOnce(snapshotBitmap != null)
             .setContentIntent(pendingIntent)
 
         if (snapshotBitmap != null) {

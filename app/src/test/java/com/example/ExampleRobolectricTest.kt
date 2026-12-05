@@ -1861,6 +1861,7 @@ class ExampleRobolectricTest {
             var alertedName: String? = null
             var alertedId: String? = null
             var alertedBitmap: android.graphics.Bitmap? = null
+            val snapshotsByCall = mutableListOf<Boolean>()
             val nowMs = System.currentTimeMillis()
 
             val handled = com.example.notifications.NestFirebaseMessagingService.processIncomingPushData(
@@ -1879,10 +1880,12 @@ class ExampleRobolectricTest {
                     alertedName = name
                     alertedId = id
                     alertedBitmap = bmp
+                    snapshotsByCall.add(bmp != null)
                 },
             )
 
             assertTrue(handled)
+            assertEquals("Alert without waiting for the snapshot, then add it", listOf(false, true), snapshotsByCall)
             assertEquals("Front Doorbell", alertedName)
             assertEquals("door-front", alertedId)
             assertTrue(alertedBitmap != null)
