@@ -669,6 +669,14 @@ class NestInstantViewModel(
                 updateCameraStreamState(camera.id, StreamState.Idle)
                 return@launch
             }
+            // When the app resumes from the background, Android calls onStart, which queues every
+            // camera, before it delivers the notification tap. Cameras still queued then wait.
+            val priority = priorityCameraId
+            if (priority != null && priority != camera.id) {
+                DiagnosticLog.log("Launch", "${camera.id} waits for $priority")
+                deferredStarts[camera.id] = DeferredStart(camera, forceRestart = true)
+                return@launch
+            }
             val cooldownMs = rateLimitedUntilElapsedMs - SystemClock.elapsedRealtime()
             if (cooldownMs > 0L) {
                 DiagnosticLog.log("Stream", "${camera.id} waiting $cooldownMs ms for the SDM rate limit")
