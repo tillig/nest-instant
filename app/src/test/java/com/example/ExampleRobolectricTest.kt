@@ -1763,14 +1763,12 @@ class ExampleRobolectricTest {
         org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val snapshot = android.graphics.Bitmap.createBitmap(24, 18, android.graphics.Bitmap.Config.ARGB_8888)
 
-        val posted = com.example.notifications.DoorbellNotificationHelper.showDoorbellRingNotification(
-            context = context,
-            cameraName = "Porch Bell",
-            cameraId = "door-porch-1",
-            snapshotBitmap = snapshot,
-            isTest = false,
-        )
-        assertTrue(posted)
+        val helper = com.example.notifications.DoorbellNotificationHelper
+        // A snapshot alone is dropped: it only enriches an alert that is still on screen.
+        assertFalse(helper.showDoorbellRingNotification(context, "Porch Bell", "door-porch-1", snapshot))
+
+        assertTrue(helper.showDoorbellRingNotification(context, "Porch Bell", "door-porch-1", snapshotBitmap = null))
+        assertTrue(helper.showDoorbellRingNotification(context, "Porch Bell", "door-porch-1", snapshot))
 
         val manager = context.getSystemService(android.app.NotificationManager::class.java)
         val shadowManager = org.robolectric.Shadows.shadowOf(manager)
