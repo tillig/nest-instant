@@ -3164,6 +3164,125 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `doorbell launch delivered after the app resumes still starts ahead of other cameras`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(AuthSession("tok", "ref", System.currentTimeMillis() + 3_600_000L))
+        prefsStore.updatePreferWebRtc(false)
+        val rtspCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val sdmApi = object : SdmApiService {
+            override suspend fun listDevices(bearerToken: String, projectId: String) = SdmDevicesResponse(
+                devices = listOf("door" to "DOORBELL", "yard" to "CAMERA").map { (id, type) ->
+                    SdmDeviceDto(
+                        name = "enterprises/p/devices/$id",
+                        type = "sdm.devices.types.$type",
+                        traits = mapOf(
+                            "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                        ),
+                    )
+                }
+            )
+
+            override suspend fun executeCommand(
+                bearerToken: String,
+                projectId: String,
+                deviceId: String,
+                body: ExecuteCommandRequest,
+            ): ExecuteCommandResponse {
+                if (body.command.endsWith("GenerateRtspStream")) {
+                    rtspCalls.add(deviceId)
+                    return ExecuteCommandResponse(
+                        results = mapOf(
+                            "streamUrls" to mapOf("rtspUrl" to "rtsps://stream.example/$deviceId"),
+                            "streamExtensionToken" to "ext-$deviceId",
+                            "expiresAt" to "2099-01-01T00:00:00.000Z",
+                        )
+                    )
+                }
+                return ExecuteCommandResponse()
+            }
+        }
+        val createdPlayers = java.util.Collections.synchronizedList(mutableListOf<androidx.media3.exoplayer.ExoPlayer>())
+        val rtspManager = object : RtspPlayerManager(context) {
+            override fun playStreamUrl(
+                cameraId: String,
+                streamUrl: String,
+                bufferMs: Int,
+                muteAudioOnStart: Boolean,
+                onFirstFrameRendered: () -> Unit,
+                onStreamError: (String) -> Unit,
+            ): androidx.media3.exoplayer.ExoPlayer =
+                androidx.media3.exoplayer.ExoPlayer.Builder(context).build().also { createdPlayers.add(it) }
+
+            override fun release() {
+                synchronized(createdPlayers) {
+                    createdPlayers.forEach { runCatching { it.release() } }
+                    createdPlayers.clear()
+                }
+                super.release()
+            }
+        }
+        val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok")
+            }
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    streamFirstFrameTimeoutMs = 0L,
+                )
+            }
+            fun idleUntil(condition: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (System.currentTimeMillis() < deadline && !condition()) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                        .idleFor(java.time.Duration.ofMillis(20))
+                    Thread.sleep(10)
+                }
+            }
+
+            idleUntil { rtspCalls.containsAll(listOf("door", "yard")) }
+            vm.onAppBackgrounded(isChangingConfigurations = false, isInPipMode = false)
+            rtspCalls.clear()
+
+            // Resuming a stopped activity, Android calls onStart before onNewIntent.
+            vm.onAppForegrounded()
+            vm.triggerInstantDoorbellLaunch("door")
+            idleUntil { vm.uiState.value.streamStateFor("door") is StreamState.Live }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(500))
+            assertEquals("Other cameras wait for the doorbell's video", listOf("door"), rtspCalls.toList())
+
+            vm.onFirstVideoFrameRendered("door")
+            idleUntil { "yard" in rtspCalls }
+            assertEquals("Other cameras follow once the doorbell has video", listOf("door", "yard"), rtspCalls.toList())
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
+    @Test
     fun `a 429 on one camera holds back stream commands for every camera`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
