@@ -77,6 +77,15 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
+      # The console log names only the failing test; the XML keeps each failure's full stack.
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          retention-days: 7
+
   release:
     name: Build & Publish GitHub Release
     needs: test
