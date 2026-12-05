@@ -3282,6 +3282,120 @@ class ExampleRobolectricTest {
         }
     }
 
+    @Test
+    fun `restarting a live stream stops the old session on the camera`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(AuthSession("tok", "ref", System.currentTimeMillis() + 3_600_000L))
+        prefsStore.updatePreferWebRtc(false)
+        val commands = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var generated = 0
+        val sdmApi = object : SdmApiService {
+            override suspend fun listDevices(bearerToken: String, projectId: String) = SdmDevicesResponse(
+                devices = listOf(
+                    SdmDeviceDto(
+                        name = "enterprises/p/devices/door",
+                        type = "sdm.devices.types.DOORBELL",
+                        traits = mapOf(
+                            "sdm.devices.traits.CameraLiveStream" to mapOf("supportedProtocols" to listOf("RTSP")),
+                        ),
+                    )
+                )
+            )
+
+            override suspend fun executeCommand(
+                bearerToken: String,
+                projectId: String,
+                deviceId: String,
+                body: ExecuteCommandRequest,
+            ): ExecuteCommandResponse {
+                val name = body.command.substringAfterLast('.')
+                if (name == "GenerateRtspStream") {
+                    generated++
+                    commands.add("Generate")
+                    return ExecuteCommandResponse(
+                        results = mapOf(
+                            "streamUrls" to mapOf("rtspUrl" to "rtsps://stream.example/$generated"),
+                            "streamExtensionToken" to "ext-$generated",
+                            "expiresAt" to "2099-01-01T00:00:00.000Z",
+                        )
+                    )
+                }
+                commands.add("$name ${body.params["streamExtensionToken"]}")
+                return ExecuteCommandResponse()
+            }
+        }
+        val createdPlayers = java.util.Collections.synchronizedList(mutableListOf<androidx.media3.exoplayer.ExoPlayer>())
+        val rtspManager = object : RtspPlayerManager(context) {
+            override fun playStreamUrl(
+                cameraId: String,
+                streamUrl: String,
+                bufferMs: Int,
+                muteAudioOnStart: Boolean,
+                onFirstFrameRendered: () -> Unit,
+                onStreamError: (String) -> Unit,
+            ): androidx.media3.exoplayer.ExoPlayer =
+                androidx.media3.exoplayer.ExoPlayer.Builder(context).build().also { createdPlayers.add(it) }
+
+            override fun release() {
+                synchronized(createdPlayers) {
+                    createdPlayers.forEach { runCatching { it.release() } }
+                    createdPlayers.clear()
+                }
+                super.release()
+            }
+        }
+        val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, NetworkModule.oAuthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+                override suspend fun getValidAccessToken(): Result<String> = Result.success("tok")
+            }
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    streamFirstFrameTimeoutMs = 0L,
+                )
+            }
+            fun idleUntil(condition: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (System.currentTimeMillis() < deadline && !condition()) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                        .idleFor(java.time.Duration.ofMillis(20))
+                    Thread.sleep(10)
+                }
+            }
+
+            idleUntil { vm.uiState.value.streamStateFor("door") is StreamState.Live }
+            val camera = vm.uiState.value.cameras.single()
+            vm.startStream(camera, forceRestart = true)
+            idleUntil { "StopRtspStream ext-1" in commands && generated == 2 }
+
+            assertTrue("The first session must be stopped before it is replaced: $commands", "StopRtspStream ext-1" in commands)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
     private fun createVmForTest(
         store: androidx.lifecycle.ViewModelStore,
         factory: () -> com.example.ui.viewmodel.NestInstantViewModel,

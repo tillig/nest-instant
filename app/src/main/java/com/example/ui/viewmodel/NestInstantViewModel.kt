@@ -131,6 +131,13 @@ class NestInstantViewModel(
     private val startTimestamps = ConcurrentHashMap<String, Long>()
     private val earlyFirstFrames = ConcurrentHashMap<String, Long>()
 
+    // Stream sessions SDM has opened on each camera. Kept apart from the UI state, which a
+    // restart overwrites with Negotiating before teardown runs; teardown must still stop the old
+    // session, or it keeps occupying the camera until it expires.
+    private data class RemoteSession(val cameraId: String, val protocol: StreamProtocol, val id: String)
+
+    private val remoteSessions = ConcurrentHashMap<String, RemoteSession>()
+
     // SDM rate-limits stream commands per user across every camera, so a 429 on one camera means
     // the others will be refused too. Until this time, no camera sends a stream command.
     @Volatile
@@ -810,6 +817,7 @@ class NestInstantViewModel(
                 "Stream",
                 "${camera.id} SDM answered in ${negotiated.signalingMs} ms, at ${SystemClock.elapsedRealtime() - startElapsed} ms",
             )
+            negotiated.mediaSessionId?.let { remoteSessions[camera.id] = RemoteSession(camera.id, StreamProtocol.WEB_RTC, it) }
             val answerSdp = negotiated.answerSdp
                 ?: throw IllegalStateException("Missing answerSdp from Nest SDM.")
 
@@ -856,6 +864,7 @@ class NestInstantViewModel(
             throw e
         } catch (e: Throwable) {
             webRtcEngine.closeSession(camera.id)
+            stopRemoteSession(camera.id)
             handleStreamStartFailure(
                 camera = camera,
                 protocol = StreamProtocol.WEB_RTC,
@@ -878,6 +887,7 @@ class NestInstantViewModel(
         if (!isAppInForeground) {
             pausedCameraIdsForSleep = pausedCameraIdsForSleep + camera.id
             webRtcEngine.closeSessionIfMatch(camera.id, sessionToken)
+            stopRemoteSession(camera.id)
             updateCameraStreamState(camera.id, StreamState.Idle)
             return
         }
@@ -917,6 +927,7 @@ class NestInstantViewModel(
         } else {
             startupTimeoutJobs.remove(camera.id)?.cancel()
             webRtcEngine.closeSessionIfMatch(camera.id, sessionToken)
+            stopRemoteSession(camera.id)
             updateCameraStreamState(
                 camera.id,
                 StreamState.Error(
@@ -936,6 +947,7 @@ class NestInstantViewModel(
         try {
             val negotiated = cameraRepository.requestRtspStreamUrl(camera.id).getOrThrow()
             DiagnosticLog.log("Stream", "${camera.id} SDM returned RTSP URL in ${negotiated.signalingMs} ms")
+            negotiated.streamExtensionToken?.let { remoteSessions[camera.id] = RemoteSession(camera.id, StreamProtocol.RTSP, it) }
             val rtspUrl = negotiated.rtspUrl
                 ?: throw IllegalStateException("Missing RTSP stream URL from Nest SDM.")
 
@@ -987,6 +999,7 @@ class NestInstantViewModel(
         } catch (e: Throwable) {
             rtspPlayerManager.releaseCamera(camera.id)
             _activeExoPlayers.update { it - camera.id }
+            stopRemoteSession(camera.id)
             handleStreamStartFailure(
                 camera = camera,
                 protocol = StreamProtocol.RTSP,
@@ -1302,17 +1315,12 @@ class NestInstantViewModel(
         snapshotJobs.clear()
         activeSessionTokens.clear()
 
-        val previousStates = _uiState.value.streamStates
         webRtcEngine.closeAllSessions()
         rtspPlayerManager.release()
         _activeExoPlayers.value = emptyMap()
         _uiState.update { it.copy(streamStates = emptyMap()) }
 
-        previousStates.values.forEach { state ->
-            if (state is StreamState.Live) {
-                sendRemoteStopAsync(state)
-            }
-        }
+        stopAllRemoteSessions()
     }
 
     private fun teardownAllCamerasInternal() {
@@ -1325,15 +1333,10 @@ class NestInstantViewModel(
         snapshotJobs.values.forEach { it.cancel() }
         snapshotJobs.clear()
         activeSessionTokens.clear()
-        val previousStates = _uiState.value.streamStates
         webRtcEngine.closeAllSessions()
         rtspPlayerManager.release()
         _activeExoPlayers.value = emptyMap()
-        previousStates.values.forEach { state ->
-            if (state is StreamState.Live) {
-                sendRemoteStopAsync(state)
-            }
-        }
+        stopAllRemoteSessions()
     }
 
     private fun teardownCameraInternal(cameraId: String) {
@@ -1343,25 +1346,28 @@ class NestInstantViewModel(
         snapshotJobs.remove(cameraId)?.cancel()
         activeSessionTokens.remove(cameraId)
         earlyFirstFrames.remove(cameraId)
-        val previous = _uiState.value.streamStates[cameraId]
         webRtcEngine.closeSession(cameraId)
         rtspPlayerManager.releaseCamera(cameraId)
         _activeExoPlayers.update { it - cameraId }
-
-        if (previous is StreamState.Live) {
-            sendRemoteStopAsync(previous)
-        }
+        stopRemoteSession(cameraId)
     }
 
-    private fun sendRemoteStopAsync(live: StreamState.Live) {
-        viewModelScope.launch(Dispatchers.IO) {
-            when (live.protocol) {
-                StreamProtocol.WEB_RTC -> live.mediaSessionId?.let {
-                    cameraRepository.stopWebRtcStream(live.cameraId, it)
-                }
-                StreamProtocol.RTSP -> live.streamExtensionToken?.let {
-                    cameraRepository.stopRtspStream(live.cameraId, it)
-                }
+    private fun stopRemoteSession(cameraId: String) {
+        remoteSessions.remove(cameraId)?.let(::sendRemoteStopAsync)
+    }
+
+    private fun stopAllRemoteSessions() {
+        val sessions = remoteSessions.values.toList()
+        remoteSessions.clear()
+        sessions.forEach(::sendRemoteStopAsync)
+    }
+
+    private fun sendRemoteStopAsync(session: RemoteSession) {
+        DiagnosticLog.log("Stream", "${session.cameraId} stopping ${session.protocol.name} session")
+        viewModelScope.launch(ioDispatcher) {
+            when (session.protocol) {
+                StreamProtocol.WEB_RTC -> cameraRepository.stopWebRtcStream(session.cameraId, session.id)
+                StreamProtocol.RTSP -> cameraRepository.stopRtspStream(session.cameraId, session.id)
                 StreamProtocol.UNKNOWN -> Unit
             }
         }

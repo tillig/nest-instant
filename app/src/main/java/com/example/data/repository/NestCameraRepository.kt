@@ -14,6 +14,7 @@ import com.example.data.remote.ExecuteCommandRequest
 import com.example.data.remote.NetworkModule
 import com.example.data.remote.SdmApiService
 import com.example.data.remote.SdmDeviceDto
+import com.example.diagnostics.DiagnosticLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -309,6 +310,10 @@ class NestCameraRepository(
         requestRtspStreamUrl(deviceId = camera.id)
 
     private fun mapStreamHttpException(e: HttpException, protocolLabel: String): IllegalStateException {
+        // The status code alone does not say why SDM refused; its body does, and holds no secrets.
+        val detail = runCatching { e.response()?.errorBody()?.string() }.getOrNull().orEmpty()
+            .replace(Regex("\\s+"), " ").take(300)
+        DiagnosticLog.log("SDM", "$protocolLabel stream command failed: HTTP ${e.code()} $detail")
         if (e.code() == 429) {
             val retryAfterSeconds = e.response()?.headers()?.get("Retry-After")?.trim()?.toLongOrNull()
             val retryAfterMs = retryAfterSeconds?.let { (it * 1000L).coerceIn(1_500L, 15_000L) }
