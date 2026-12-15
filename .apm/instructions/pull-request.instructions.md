@@ -7,7 +7,7 @@ applyTo: "**"
 
 # Pull Requests
 
-Merging to `main` publishes a release to installed phones, so a pull request is the last check before users get the change.
+Whatever merges to `main` ships to installed phones in the next release, so a pull request is the last check before users get the change.
 
 - Keep the change to one purpose. Do not bundle reformatting, renames, dependency upgrades, or "while I was here" fixes.
 - Include tests that fail without the change and pass with it.
