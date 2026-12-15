@@ -32,7 +32,7 @@ Build configuration comes from `.env` (copy `.env.example`) through the Secrets 
 
 ## Constraints
 
-- Pushing to `main` builds, signs, and publishes a GitHub release that phones install through Obtainium. Work on a branch and merge through a pull request.
+- Phones install GitHub releases through Obtainium. Merging to `main` does not publish one; running the release workflow on `main` by hand builds, signs, and publishes everything merged so far. Work on a branch and merge through a pull request.
 - Do not change the application ID `com.aistudio.nestinstant.xrtkqz`. The OAuth clients, the Firebase app, the Device Access project, and in-place updates on installed phones all depend on it. The `com.example` namespace is historical and harmless.
 - Keep the signing configuration and its "Do not remove or modify" comments in `app/build.gradle.kts`. Google AI Studio needs them to build the project.
 - Never commit secrets: `.env`, keystores, keystore passwords, or OAuth tokens. Never log access tokens, refresh tokens, authorization codes, or FCM tokens.

@@ -89,11 +89,12 @@ jobs:
   release:
     name: Build & Publish GitHub Release
     needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # Releasing is a deliberate act, so merges can accumulate into one update for the phones.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    # One release at a time, so the newest-commit check below cannot race another publish.
+    # One release at a time, so two runs never publish out of order.
     concurrency:
       group: release
       cancel-in-progress: false
@@ -161,23 +162,7 @@ jobs:
         if: always()
         run: rm -f .env app/google-services.json "$RUNNER_TEMP/my-upload-key.jks"
 
-      # Phones install whichever release is newest. When main has moved on, the newer run
-      # publishes; publishing this one too would make an older APK the latest.
-      - name: Check this is still the newest commit
-        id: newest
-        env:
-          BUILT_SHA: ${{ github.sha }}
-        run: |
-          MAIN_SHA=$(git ls-remote origin refs/heads/main | cut -f1)
-          if [ "$MAIN_SHA" = "$BUILT_SHA" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Not publishing: main has moved to $MAIN_SHA"
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Create GitHub Release
-        if: steps.newest.outputs.publish == 'true'
         uses: softprops/action-gh-release@v3
         with:
           # Without this, the tag lands on main's head at publish time, not on the built commit.
