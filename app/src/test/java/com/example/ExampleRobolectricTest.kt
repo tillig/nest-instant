@@ -2588,6 +2588,127 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `getValidAccessToken clears the session when Google says the refresh token is dead`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(expiredSession())
+        val oauthApi = RefreshFailingOAuthApi(
+            400,
+            """{ "error": "invalid_grant", "error_description": "Token has been expired or revoked." }""",
+        )
+        val manager = object : NestOAuthManager(prefsStore, oauthApi) {
+            override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+        }
+
+        val error = manager.getValidAccessToken().exceptionOrNull()
+
+        assertTrue("Expected reauth, got $error", error is com.example.data.auth.NestReauthRequiredException)
+        assertNull(prefsStore.getAuthSession())
+    }
+
+    @Test
+    fun `getValidAccessToken keeps the session when a refresh fails for another reason`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(expiredSession())
+        val oauthApi = RefreshFailingOAuthApi(400, """{ "error": "invalid_request" }""")
+        val manager = object : NestOAuthManager(prefsStore, oauthApi) {
+            override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+        }
+
+        val error = manager.getValidAccessToken().exceptionOrNull()
+
+        assertTrue("Expected the HTTP error, got $error", error is HttpException)
+        assertEquals("refresh-dead", prefsStore.getAuthSession()?.refreshToken)
+    }
+
+    @Test
+    fun `viewModel returns to the connect screen with a reconnect message when the refresh token is dead`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, NestInstantDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        db.cachedCameraDao().replaceAll(
+            listOf(
+                CachedCameraEntity.fromDomain(
+                    NestCamera(
+                        id = "door-1",
+                        resourceName = "enterprises/p/devices/door-1",
+                        displayName = "Front Door",
+                        roomName = "Entry",
+                        type = CameraDeviceType.DOORBELL,
+                        supportedProtocols = listOf(StreamProtocol.WEB_RTC),
+                        supportsTwoWayAudio = false,
+                    )
+                )
+            )
+        )
+        val prefsStore = InMemorySessionStore(context)
+        prefsStore.saveAuthSession(expiredSession())
+        val oauthApi = RefreshFailingOAuthApi(400, """{ "error": "invalid_grant" }""")
+        var streamCommands = 0
+        val sdmApi = object : SdmApiService {
+            override suspend fun listDevices(bearerToken: String, projectId: String) =
+                throw AssertionError("No device list expected without a token")
+
+            override suspend fun executeCommand(
+                bearerToken: String,
+                projectId: String,
+                deviceId: String,
+                body: ExecuteCommandRequest,
+            ): ExecuteCommandResponse {
+                streamCommands++
+                return ExecuteCommandResponse()
+            }
+        }
+        val rtspManager = RtspPlayerManager(context)
+        val webRtcEngine = WebRtcEngine(context)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        try {
+            val oauthManager = object : NestOAuthManager(prefsStore, oauthApi) {
+                override fun getConfigStatus() = SdmConfigStatus("p", "c", false)
+            }
+            val repo = NestCameraRepository(
+                sdmApi = sdmApi,
+                oAuthManager = oauthManager,
+                cameraDao = db.cachedCameraDao(),
+                prefsStore = prefsStore,
+            )
+            val vm = createVmForTest(vmStore) {
+                com.example.ui.viewmodel.NestInstantViewModel(
+                    oAuthManager = oauthManager,
+                    cameraRepository = repo,
+                    prefsStore = prefsStore,
+                    webRtcEngine = webRtcEngine,
+                    rtspPlayerManager = rtspManager,
+                    streamStaggerMs = 0L,
+                )
+            }
+            vm.onAppForegrounded()
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadline && vm.uiState.value.authError == null) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(20))
+                Thread.sleep(10)
+            }
+
+            val state = vm.uiState.value
+            assertEquals(com.example.ui.viewmodel.AuthStatus.SIGNED_OUT, state.authStatus)
+            assertTrue("Got ${state.authError}", state.authError?.contains("Reconnect") == true)
+            assertEquals(0, streamCommands)
+            assertEquals("A dead refresh token is not retried", 1, oauthApi.refreshes)
+        } finally {
+            vmStore.clear()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(25))
+            rtspManager.release()
+            webRtcEngine.closeAllSessions()
+            db.close()
+        }
+    }
+
+    @Test
     fun `connectScreen shows only single Sign in with Google button without second Authorize step`() {
         var clicked = 0
         composeRule.setContent {
@@ -3642,7 +3763,49 @@ class ExampleRobolectricTest {
         override suspend fun saveAuthSession(session: AuthSession) {
             this.session.value = session
         }
+
+        override suspend fun clearAuthSession() {
+            session.value = null
+        }
     }
+
+    private class RefreshFailingOAuthApi(
+        private val code: Int,
+        private val body: String,
+    ) : com.example.data.remote.GoogleOAuthApiService {
+        var refreshes = 0
+
+        override suspend fun exchangeAuthorizationCode(
+            clientId: String,
+            clientSecret: String?,
+            code: String,
+            codeVerifier: String,
+            grantType: String,
+            redirectUri: String,
+        ) = throw AssertionError("No exchange expected")
+
+        override suspend fun refreshAccessToken(
+            clientId: String,
+            clientSecret: String?,
+            refreshToken: String,
+            grantType: String,
+        ): com.example.data.remote.OAuthTokenResponse {
+            refreshes++
+            throw HttpException(
+                Response.error<com.example.data.remote.OAuthTokenResponse>(
+                    code,
+                    body.toResponseBody("application/json".toMediaType()),
+                )
+            )
+        }
+    }
+
+    private fun expiredSession() = AuthSession(
+        accessToken = "access-old",
+        refreshToken = "refresh-dead",
+        expiresAtEpochMs = System.currentTimeMillis() - 1_000L,
+        accountEmail = "resident@example.com",
+    )
 
     private class FakeSdmApiService : SdmApiService {
         override suspend fun listDevices(bearerToken: String, projectId: String): SdmDevicesResponse =

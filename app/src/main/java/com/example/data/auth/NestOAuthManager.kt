@@ -26,8 +26,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import retrofit2.HttpException
 import java.security.MessageDigest
 import java.security.SecureRandom
+
+class NestReauthRequiredException(cause: Throwable) :
+    IllegalStateException("Your Google Nest sign-in expired. Reconnect your Google Nest account.", cause)
 
 open class NestOAuthManager(
     private val store: TokenAndPrefsStore,
@@ -276,11 +280,21 @@ open class NestOAuthManager(
         }
 
         val config = getConfigStatus()
-        val refreshed = oAuthApi.refreshAccessToken(
-            clientId = config.clientId,
-            clientSecret = null,
-            refreshToken = current.refreshToken,
-        )
+        val refreshed = try {
+            oAuthApi.refreshAccessToken(
+                clientId = config.clientId,
+                clientSecret = null,
+                refreshToken = current.refreshToken,
+            )
+        } catch (e: HttpException) {
+            // invalid_grant means the refresh token is dead: revoked, or past the 7 days Google
+            // allows apps in Testing. Retrying cannot help, so drop the session and ask for sign-in.
+            val body = runCatching { e.response()?.errorBody()?.string() }.getOrNull().orEmpty()
+            if (e.code() != 400 || !body.contains("invalid_grant")) throw e
+            DiagnosticLog.log("Auth", "Refresh token expired or revoked; reconnect required")
+            store.clearAuthSession()
+            throw NestReauthRequiredException(e)
+        }
 
         val updated = AuthSession(
             accessToken = refreshed.accessToken,
