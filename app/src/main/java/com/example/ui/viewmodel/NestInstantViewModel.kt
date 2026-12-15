@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.NestInstantApp
 import com.example.data.auth.NestOAuthManager
+import com.example.data.auth.NestReauthRequiredException
 import com.example.data.local.CameraSnapshotStore
 import com.example.diagnostics.DiagnosticLog
 import com.example.data.local.TokenAndPrefsStore
@@ -396,6 +397,13 @@ class NestInstantViewModel(
         _uiState.update { it.copy(authError = message) }
     }
 
+    /** The OAuth manager has already cleared the session, which shows the connect screen. */
+    private fun reportIfReauthRequired(error: Throwable): Boolean {
+        if (error !is NestReauthRequiredException) return false
+        reportAuthError(error.message.orEmpty())
+        return true
+    }
+
     fun handleOAuthRedirect(uri: Uri) {
         viewModelScope.launch {
             _uiState.update {
@@ -546,6 +554,7 @@ class NestInstantViewModel(
                             deviceSyncError = err.localizedMessage ?: "Failed to sync Nest devices.",
                         )
                     }
+                    reportIfReauthRequired(err)
                 }
         }
     }
@@ -1057,6 +1066,10 @@ class NestInstantViewModel(
             "Stream",
             "${camera.id} ${protocol.name} start failed: ${httpCode?.let { "HTTP $it " } ?: ""}${error.javaClass.simpleName}: ${error.message}",
         )
+        if (reportIfReauthRequired(error)) {
+            updateCameraStreamState(camera.id, StreamState.Idle)
+            return
+        }
         val isRateLimited = error is SdmRateLimitException || httpCode == 429
         val isTransientServerError = httpCode in listOf(500, 502, 503, 504) ||
             error is java.net.SocketTimeoutException ||

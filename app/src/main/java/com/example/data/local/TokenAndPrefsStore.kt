@@ -104,7 +104,7 @@ open class TokenAndPrefsStore(
         }
     }
 
-    suspend fun clearAuthSession() {
+    open suspend fun clearAuthSession() {
         context.nestInstantDataStore.edit { prefs ->
             prefs.remove(Keys.ENC_ACCESS_TOKEN)
             prefs.remove(Keys.ENC_REFRESH_TOKEN)
