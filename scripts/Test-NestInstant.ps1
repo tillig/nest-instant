@@ -409,6 +409,28 @@ if ('GitHub' -in $Check) {
             }
         }
     }
+
+    try {
+        $drift = Get-NestInstantGitHubDrift -Repository $Repository -Setting $config.GitHubRepositorySetting -Ruleset $config.GitHubMainRuleset
+        if ($drift.DifferentSetting.Count -eq 0) {
+            Add-Check -Resource 'GitHub merge settings' -Status 'Pass' -Detail 'Squash only; merged branches deleted'
+        }
+        else {
+            Add-Check -Resource 'GitHub merge settings' -Status 'Fail' -Detail "Wrong $($drift.DifferentSetting -join ', '). $fix"
+        }
+        if ($drift.RulesetMatches) {
+            Add-Check -Resource 'GitHub main protection' -Status 'Pass' -Detail 'Pull request and passing Test required'
+        }
+        elseif ($null -eq $drift.Ruleset) {
+            Add-Check -Resource 'GitHub main protection' -Status 'Fail' -Detail "No '$($config.GitHubMainRuleset.name)' ruleset. $fix"
+        }
+        else {
+            Add-Check -Resource 'GitHub main protection' -Status 'Fail' -Detail "'$($config.GitHubMainRuleset.name)' differs from the desired ruleset or is disabled. $fix"
+        }
+    }
+    catch {
+        Add-Check -Resource 'GitHub main protection' -Status 'Fail' -Detail "Cannot read settings for ${Repository}: $($_.Exception.Message)"
+    }
 }
 
 $failed = @($results | Where-Object Status -eq 'Fail').Count

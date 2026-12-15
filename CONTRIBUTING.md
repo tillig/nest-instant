@@ -50,7 +50,7 @@ Prerequisites: PowerShell 7, `gcloud` signed in with `gcloud auth login`, `gh` s
    ```
 
 1. Do the manual steps it lists. Google has no API for the OAuth audience, the custom URI scheme setting on the Android client, or the client ID in the Device Access project. Run the deployment again afterward. It always repeats the reminder to confirm those settings, but every other step should be gone.
-1. Publish the configuration to GitHub Actions. The release keystore and its passwords become secrets. Everything else is already public inside the APK, so it becomes readable variables that `Test-NestInstant.ps1` can compare with your local build:
+1. Publish the configuration to GitHub Actions. The release keystore and its passwords become secrets. Everything else is already public inside the APK, so it becomes readable variables that `Test-NestInstant.ps1` can compare with your local build. It also protects `main`, which then accepts only squash-merged pull requests whose `Test` job passed:
 
    ```powershell
    ./scripts/Set-NestInstantGitHubConfiguration.ps1 -KeystorePassword (Read-Host -AsSecureString)
