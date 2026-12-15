@@ -51,6 +51,52 @@ $script:LegacyGitHubSecret = @(
     'NEST_SDM_PROJECT_ID'
 )
 
+# Squash only, titled by the pull request, because the pull request rules make its title the
+# commit subject and the release notes.
+$script:GitHubRepositorySetting = [ordered]@{
+    allow_squash_merge          = $true
+    allow_merge_commit          = $false
+    allow_rebase_merge          = $false
+    squash_merge_commit_title   = 'PR_TITLE'
+    squash_merge_commit_message = 'BLANK'
+    delete_branch_on_merge      = $true
+}
+
+# Releases build from main, so nothing reaches it without a pull request and a passing Test job.
+# There is no bypass: GitHub does not document the actor ID of the admin role. To merge over a
+# failing check, disable the ruleset and rerun Set-NestInstantGitHubConfiguration.ps1 afterward.
+$script:GitHubMainRuleset = [ordered]@{
+    name          = 'Protect main'
+    target        = 'branch'
+    enforcement   = 'active'
+    conditions    = [ordered]@{ ref_name = [ordered]@{ include = @('~DEFAULT_BRANCH'); exclude = @() } }
+    bypass_actors = @()
+    rules         = @(
+        [ordered]@{ type = 'deletion' },
+        [ordered]@{ type = 'non_fast_forward' },
+        [ordered]@{
+            type       = 'pull_request'
+            parameters = [ordered]@{
+                # GitHub does not let anyone approve their own pull request.
+                required_approving_review_count   = 0
+                dismiss_stale_reviews_on_push     = $false
+                require_code_owner_review         = $false
+                require_last_push_approval        = $false
+                required_review_thread_resolution = $false
+                allowed_merge_methods             = @('squash')
+            }
+        },
+        [ordered]@{
+            type       = 'required_status_checks'
+            parameters = [ordered]@{
+                strict_required_status_checks_policy = $false
+                # 15368 is the GitHub Actions app, so no other app can report a passing Test.
+                required_status_checks               = @([ordered]@{ context = 'Test'; integration_id = 15368 })
+            }
+        }
+    )
+}
+
 function Get-PropertyValue {
     <#
     .SYNOPSIS
@@ -660,6 +706,121 @@ function Get-GitHubRepository {
     return $repository
 }
 
+function Test-ObjectSubset {
+    <#
+    .SYNOPSIS
+        Tests whether every value in Expected appears, equal, in Actual.
+    .DESCRIPTION
+        GitHub returns settings and rulesets with more fields than a request sets, so only the fields in Expected are compared. Arrays must match in length and order.
+    .PARAMETER Expected
+        The desired state, as dictionaries, arrays, and scalars.
+    .PARAMETER Actual
+        The state GitHub returned, usually from ConvertFrom-Json.
+    .EXAMPLE
+        Test-ObjectSubset -Expected @{ enforcement = 'active' } -Actual $ruleset
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowNull()]
+        [object]$Expected,
+
+        [AllowNull()]
+        [object]$Actual
+    )
+
+    if ($Expected -is [System.Collections.IDictionary]) {
+        if ($null -eq $Actual) {
+            return $false
+        }
+        foreach ($key in $Expected.Keys) {
+            # Read directly rather than through Get-PropertyValue, which unrolls one-item arrays.
+            if ($Actual -is [System.Collections.IDictionary]) {
+                if (-not $Actual.Contains($key)) { return $false }
+                $value = $Actual[$key]
+            }
+            else {
+                $property = $Actual.PSObject.Properties[$key]
+                if ($null -eq $property) { return $false }
+                $value = $property.Value
+            }
+            if (-not (Test-ObjectSubset -Expected $Expected[$key] -Actual $value)) {
+                return $false
+            }
+        }
+        return $true
+    }
+    if ($Expected -is [array]) {
+        $actualItems = @($Actual | Where-Object { $null -ne $_ })
+        if ($actualItems.Count -ne $Expected.Count) {
+            return $false
+        }
+        for ($index = 0; $index -lt $Expected.Count; $index++) {
+            if (-not (Test-ObjectSubset -Expected $Expected[$index] -Actual $actualItems[$index])) {
+                return $false
+            }
+        }
+        return $true
+    }
+    return $Expected -eq $Actual
+}
+
+function Get-NestInstantGitHubDrift {
+    <#
+    .SYNOPSIS
+        Compares the repository's merge settings and main branch ruleset with the desired ones.
+    .DESCRIPTION
+        Returns the names of merge settings that differ, the existing ruleset with the desired name, if any, and whether it matches. Rules are matched by type, so their order on GitHub does not matter.
+    .PARAMETER Repository
+        The GitHub repository as owner/name.
+    .PARAMETER Setting
+        The desired repository settings.
+    .PARAMETER Ruleset
+        The desired ruleset.
+    .EXAMPLE
+        Get-NestInstantGitHubDrift -Repository 'owner/nest-instant' -Setting $config.GitHubRepositorySetting -Ruleset $config.GitHubMainRuleset
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Repository,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary]$Setting,
+
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary]$Ruleset
+    )
+
+    $current = (Invoke-NativeCommand -FilePath 'gh' -ArgumentList @('api', "repos/$Repository")).Output | ConvertFrom-Json
+    $differentSetting = @($Setting.Keys | Where-Object { -not (Test-ObjectSubset -Expected $Setting[$_] -Actual (Get-PropertyValue -InputObject $current -Name $_)) })
+
+    $summaries = @((Invoke-NativeCommand -FilePath 'gh' -ArgumentList @('api', "repos/$Repository/rulesets")).Output | ConvertFrom-Json)
+    $summary = $summaries | Where-Object { $_.name -eq $Ruleset.name } | Select-Object -First 1
+    $existing = $null
+    $rulesetMatches = $false
+    if ($null -ne $summary) {
+        $existing = (Invoke-NativeCommand -FilePath 'gh' -ArgumentList @('api', "repos/$Repository/rulesets/$($summary.id)")).Output | ConvertFrom-Json
+        $topLevel = [ordered]@{}
+        foreach ($key in $Ruleset.Keys | Where-Object { $_ -ne 'rules' }) {
+            $topLevel[$key] = $Ruleset[$key]
+        }
+        $existingRules = @(Get-PropertyValue -InputObject $existing -Name 'rules' -Default @())
+        $rulesetMatches = (Test-ObjectSubset -Expected $topLevel -Actual $existing) -and
+            $existingRules.Count -eq $Ruleset.rules.Count -and
+            @($Ruleset.rules | Where-Object {
+                    $type = $_.type
+                    -not (Test-ObjectSubset -Expected $_ -Actual ($existingRules | Where-Object { $_.type -eq $type } | Select-Object -First 1))
+                }).Count -eq 0
+    }
+
+    return [pscustomobject]@{
+        DifferentSetting = $differentSetting
+        Ruleset          = $existing
+        RulesetMatches   = $rulesetMatches
+    }
+}
+
 function Resolve-NestInstantConfiguration {
     <#
     .SYNOPSIS
@@ -731,6 +892,8 @@ function Resolve-NestInstantConfiguration {
         RequiredGitHubSecret = $script:RequiredGitHubSecret
         RequiredGitHubVariable = $script:RequiredGitHubVariable
         LegacyGitHubSecret   = $script:LegacyGitHubSecret
+        GitHubRepositorySetting = $script:GitHubRepositorySetting
+        GitHubMainRuleset    = $script:GitHubMainRuleset
         SdmPublisherMember   = $script:SdmPublisherMember
         Paths                = $paths
     }
@@ -825,6 +988,7 @@ Export-ModuleMember -Function @(
     'Get-GcpAccessToken',
     'Get-GitHubRepository',
     'Get-KeystoreFingerprint',
+    'Get-NestInstantGitHubDrift',
     'Get-NestInstantGitHubVariable',
     'Get-PropertyValue',
     'Get-RelaySourceHash',
@@ -836,5 +1000,6 @@ Export-ModuleMember -Function @(
     'Resolve-NestInstantConfiguration',
     'Set-DotEnvValue',
     'Set-FileContentIfChanged',
+    'Test-ObjectSubset',
     'Wait-GcpOperation'
 )

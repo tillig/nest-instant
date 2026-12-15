@@ -1,11 +1,13 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-    Sets the GitHub Actions variables and secrets the release workflow needs from the local build configuration, then validates them.
+    Sets the GitHub Actions variables and secrets the release workflow needs from the local build configuration, protects main, then validates them.
 .DESCRIPTION
     The public values, which ship inside the APK anyway, become Actions variables: NEST_SDM_PROJECT_ID and NEST_OAUTH_CLIENT_ID from .env and GOOGLE_SERVICES_JSON from app/google-services.json, all of which Deploy-NestInstant.ps1 maintains. Variables are readable, so only those that differ are updated. The same names left over as secrets from earlier versions are removed.
 
     Only the release keystore and its passwords are secrets. GitHub never returns secret values, so every run rewrites the secrets it has values for. A keystore password that is not passed is left as it is on GitHub.
+
+    Releases build from main, so it is protected: changes arrive only through squash-merged pull requests whose Test job passed, it cannot be force-pushed or deleted, and merged branches are deleted. The desired settings live in NestInstant.psm1.
 
     Everything is checked before anything is written: the client ID must belong to google-services.json, and the keystore password must open a key whose certificate that client is registered for.
 .PARAMETER Repository
@@ -120,6 +122,31 @@ foreach ($name in $config.LegacyGitHubSecret | Where-Object { $_ -in $existingSe
         $null = Invoke-NativeCommand -FilePath 'gh' -ArgumentList @('secret', 'delete', $name, '--repo', $Repository)
     }
     Write-NestInstantResult -Resource "Secret $name" -Status 'Removed' -Detail 'Now a variable'
+}
+
+$drift = Get-NestInstantGitHubDrift -Repository $Repository -Setting $config.GitHubRepositorySetting -Ruleset $config.GitHubMainRuleset
+if ($drift.DifferentSetting.Count -eq 0) {
+    Write-NestInstantResult -Resource 'Merge settings' -Status 'Unchanged'
+}
+else {
+    if ($PSCmdlet.ShouldProcess($Repository, "Set $($drift.DifferentSetting -join ', ')")) {
+        $null = Invoke-NativeCommand -FilePath 'gh' -InputString ($config.GitHubRepositorySetting | ConvertTo-Json) -ArgumentList @('api', '--method', 'PATCH', "repos/$Repository", '--input', '-')
+    }
+    Write-NestInstantResult -Resource 'Merge settings' -Status 'Updated' -Detail ($drift.DifferentSetting -join ', ')
+}
+
+$rulesetName = "Ruleset '$($config.GitHubMainRuleset.name)'"
+if ($drift.RulesetMatches) {
+    Write-NestInstantResult -Resource $rulesetName -Status 'Unchanged'
+}
+else {
+    $body = $config.GitHubMainRuleset | ConvertTo-Json -Depth 10
+    $isNew = $null -eq $drift.Ruleset
+    $endpoint = if ($isNew) { "repos/$Repository/rulesets" } else { "repos/$Repository/rulesets/$($drift.Ruleset.id)" }
+    if ($PSCmdlet.ShouldProcess($Repository, "$(if ($isNew) { 'Create' } else { 'Update' }) $rulesetName")) {
+        $null = Invoke-NativeCommand -FilePath 'gh' -InputString $body -ArgumentList @('api', '--method', $(if ($isNew) { 'POST' } else { 'PUT' }), $endpoint, '--input', '-')
+    }
+    Write-NestInstantResult -Resource $rulesetName -Status $(if ($isNew) { 'Created' } else { 'Updated' })
 }
 
 if (-not $WhatIfPreference) {

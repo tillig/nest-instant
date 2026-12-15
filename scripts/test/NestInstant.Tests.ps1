@@ -91,6 +91,29 @@ Describe 'Resolve-NestInstantConfiguration' {
     }
 }
 
+Describe 'Test-ObjectSubset' {
+    It 'Ignores fields GitHub adds that the desired state does not set' {
+        $actual = '{ "enforcement": "active", "id": 7, "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } } }' | ConvertFrom-Json
+        $expected = [ordered]@{ enforcement = 'active'; conditions = [ordered]@{ ref_name = [ordered]@{ include = @('~DEFAULT_BRANCH'); exclude = @() } } }
+
+        Test-ObjectSubset -Expected $expected -Actual $actual | Should -BeTrue
+    }
+
+    It 'Detects a changed value, a missing field, and an extra array item' {
+        $actual = '{ "enforcement": "disabled", "allowed_merge_methods": ["squash", "merge"] }' | ConvertFrom-Json
+
+        Test-ObjectSubset -Expected ([ordered]@{ enforcement = 'active' }) -Actual $actual | Should -BeFalse
+        Test-ObjectSubset -Expected ([ordered]@{ name = 'x' }) -Actual $actual | Should -BeFalse
+        Test-ObjectSubset -Expected ([ordered]@{ allowed_merge_methods = @('squash') }) -Actual $actual | Should -BeFalse
+    }
+
+    It 'Matches a one-item array, which ConvertFrom-Json returns as an array' {
+        $actual = '{ "allowed_merge_methods": ["squash"], "bypass_actors": [] }' | ConvertFrom-Json
+
+        Test-ObjectSubset -Expected ([ordered]@{ allowed_merge_methods = @('squash'); bypass_actors = @() }) -Actual $actual | Should -BeTrue
+    }
+}
+
 Describe 'Get-NestInstantGitHubVariable' {
     It 'Reads public build values, skipping placeholders and normalizing line endings' {
         $envPath = Join-Path -Path $TestDrive -ChildPath '.env'
