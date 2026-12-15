@@ -32,7 +32,7 @@ The Nest sign-in requests `openid email` along with the Nest scope, and the app 
 
 The deployment's manual steps link straight to the right page for your project. For everything else:
 
-- [Google Cloud console](https://console.cloud.google.com/), including [OAuth clients](https://console.cloud.google.com/auth/clients), the [OAuth audience and test users](https://console.cloud.google.com/auth/audience), [Cloud Run](https://console.cloud.google.com/run), [Pub/Sub subscriptions](https://console.cloud.google.com/cloudpubsub/subscription/list), and the [relay logs](https://console.cloud.google.com/logs/query)
+- [Google Cloud console](https://console.cloud.google.com/), including [OAuth clients](https://console.cloud.google.com/auth/clients), the [OAuth audience](https://console.cloud.google.com/auth/audience), [Cloud Run](https://console.cloud.google.com/run), [Pub/Sub subscriptions](https://console.cloud.google.com/cloudpubsub/subscription/list), and the [relay logs](https://console.cloud.google.com/logs/query)
 - [Firebase console](https://console.firebase.google.com/), for Authentication sign-in providers, the Android app and its signing certificates, Firestore, and Cloud Messaging
 - [Device Access Console](https://console.nest.google.com/device-access), for the Smart Device Management project, its OAuth client ID, and its Pub/Sub topic
 - [Nest partner connections](https://nestservices.google.com/partnerconnections), to see or revoke which cameras the app can access
@@ -49,7 +49,7 @@ Prerequisites: PowerShell 7, `gcloud` signed in with `gcloud auth login`, `gh` s
    ./scripts/Deploy-NestInstant.ps1 -ProjectId my-project -SdmProjectId <device-access-id> -KeystorePassword (Read-Host -AsSecureString)
    ```
 
-1. Do the manual steps it lists. Google has no API for the OAuth audience and test users, the custom URI scheme setting on the Android client, or the client ID in the Device Access project. Run the deployment again afterward. It always repeats the reminder to confirm those settings, but every other step should be gone.
+1. Do the manual steps it lists. Google has no API for the OAuth audience, the custom URI scheme setting on the Android client, or the client ID in the Device Access project. Run the deployment again afterward. It always repeats the reminder to confirm those settings, but every other step should be gone.
 1. Publish the configuration to GitHub Actions. The release keystore and its passwords become secrets. Everything else is already public inside the APK, so it becomes readable variables that `Test-NestInstant.ps1` can compare with your local build:
 
    ```powershell
